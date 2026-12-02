@@ -74,6 +74,8 @@ type Deps struct {
 	Log   *slog.Logger
 	// Tools is the MCP tool catalog (optional).
 	Tools ToolCatalog
+	// Scheduler manages scheduled tasks (optional).
+	Scheduler Scheduler
 }
 
 // Router dispatches commands.
@@ -95,6 +97,7 @@ func New(d Deps) *Router {
 	r.registerTools()
 	r.registerBudget()
 	r.registerAudit()
+	r.registerAmbientAndSchedule()
 	return r
 }
 

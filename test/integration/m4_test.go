@@ -26,6 +26,7 @@ func TestRoomMemoryCommandsAndLearning(t *testing.T) {
 	alice.waitJoined(room, b.userID)
 	bob.join(room)
 	alice.waitJoined(room, bob.cli.UserID)
+	bob.waitJoined(room, bob.cli.UserID)
 
 	alice.command(room, b.userID, "!agent memory add decision We ship on Tuesdays", "Remembered as #")
 	bob.command(room, b.userID, "!agent memory wipe confirm", "power level 50") // bob is PL 0

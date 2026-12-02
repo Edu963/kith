@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // scheduler time zones work in the distroless image
 
 	"github.com/Edu963/kith/internal/bot"
 	"github.com/Edu963/kith/internal/config"

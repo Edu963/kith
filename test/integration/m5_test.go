@@ -34,6 +34,7 @@ func TestWriteToolApprovedByReaction(t *testing.T) {
 	alice.waitJoined(room, b.userID)
 	bob.join(room)
 	alice.waitJoined(room, bob.cli.UserID)
+	bob.waitJoined(room, bob.cli.UserID)
 
 	alice.command(room, b.userID, "!agent tools", "issues/create_issue` — write")
 	bob.command(room, b.userID, "!agent tools enable issues", "power level 50")

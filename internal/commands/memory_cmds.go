@@ -71,7 +71,7 @@ func (r *Router) memory(ctx context.Context, req *Request) (string, error) {
 			return "", Errorf("Memory items are limited to %d characters.", memory.MaxItemChars)
 		}
 		if err := r.Store.UpdateMemory(ctx, room, id, text); err != nil {
-			return "", notFound(err, id)
+			return "", notFound(err, "memory item", id)
 		}
 		r.Audit(ctx, m, "memory.edit", strconv.FormatInt(id, 10), nil)
 		return fmt.Sprintf("✅ Updated #%d.", id), nil
@@ -81,7 +81,7 @@ func (r *Router) memory(ctx context.Context, req *Request) (string, error) {
 			return "", err
 		}
 		if err := r.Store.DeleteMemory(ctx, room, id); err != nil {
-			return "", notFound(err, id)
+			return "", notFound(err, "memory item", id)
 		}
 		r.Audit(ctx, m, "memory.forget", strconv.FormatInt(id, 10), nil)
 		return fmt.Sprintf("✅ Forgot #%d.", id), nil
@@ -143,9 +143,9 @@ func parseID(s string) (int64, error) {
 	return id, nil
 }
 
-func notFound(err error, id int64) error {
+func notFound(err error, noun string, id int64) error {
 	if errors.Is(err, store.ErrNotFound) {
-		return Errorf("There is no memory item #%d in this room.", id)
+		return Errorf("There is no %s #%d in this room.", noun, id)
 	}
 	return err
 }

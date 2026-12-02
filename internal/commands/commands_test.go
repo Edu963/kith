@@ -268,3 +268,52 @@ func TestAuditCommand(t *testing.T) {
 	}
 	expect(t, h.run("@admin:x", "!agent audit 1000"), "Usage")
 }
+
+type fakeSched struct {
+	added   []store.Schedule
+	removed []int64
+}
+
+func (f *fakeSched) Add(s store.Schedule) error { f.added = append(f.added, s); return nil }
+func (f *fakeSched) Remove(id int64)            { f.removed = append(f.removed, id) }
+func (f *fakeSched) Next(int64) time.Time       { return time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC) }
+func (f *fakeSched) Location() *time.Location   { return time.UTC }
+
+func TestAmbientCommand(t *testing.T) {
+	h := newH(t)
+	expect(t, h.run("@bob:x", "!agent ambient"), "**off**")
+	expect(t, h.run("@bob:x", "!agent ambient on"), "power level 50")
+	expect(t, h.run("@admin:x", "!agent ambient on"), "Ambient mode on", "at most 3 times per hour")
+	expect(t, h.run("@bob:x", "!agent ambient"), "**on**")
+	rc, _ := h.store.GetRoomConfig(context.Background(), string(room))
+	if !rc.AmbientEnabled {
+		t.Fatal("not stored")
+	}
+	expect(t, h.run("@admin:x", "!agent ambient off"), "off")
+	expect(t, h.run("@admin:x", "!agent ambient maybe"), "Usage")
+}
+
+func TestScheduleCommand(t *testing.T) {
+	h := newH(t)
+	expect(t, h.run("@admin:x", "!agent schedule list"), "disabled")
+	fs := &fakeSched{}
+	h.r.Scheduler = fs
+	h.r.Cfg.Scheduler.MaxPerRoom = 2
+	expect(t, h.run("@bob:x", "!agent schedule list"), "No scheduled tasks")
+	expect(t, h.run("@bob:x", `!agent schedule "0 9 * * 1" weekly digest`), "power level 50")
+	expect(t, h.run("@admin:x", `!agent schedule "0 9 * * 1" summarise last week's decisions`), "Scheduled task #1", "Next run: Mon 2026-12-07 08:00")
+	expect(t, h.run("@admin:x", `!agent schedule @every 2h check the build`), "#2")
+	expect(t, h.run("@admin:x", `!agent schedule @daily one too many`), "maximum")
+	expect(t, h.run("@admin:x", `!agent schedule "* * * * *" spam`), "too often")
+	expect(t, h.run("@admin:x", `!agent schedule just words`), "Usage")
+	if len(fs.added) != 2 || fs.added[0].Task != "summarise last week's decisions" || fs.added[1].Cron != "@every 2h" || fs.added[0].CreatedBy != "@admin:x" {
+		t.Fatalf("added: %+v", fs.added)
+	}
+	expect(t, h.run("@bob:x", "!agent schedule"), "**#1** `0 9 * * 1` — summarise last week's decisions", "**#2** `@every 2h`")
+	expect(t, h.run("@admin:x", "!agent schedule remove 1"), "Removed scheduled task #1")
+	expect(t, h.run("@admin:x", "!agent schedule remove 1"), "no scheduled task #1")
+	if len(fs.removed) != 1 || fs.removed[0] != 1 {
+		t.Fatalf("removed: %v", fs.removed)
+	}
+	expect(t, h.run("@admin:x", "!agent schedule 0 9 * * 1-5 five bare fields work"), "#3")
+}

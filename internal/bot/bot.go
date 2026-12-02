@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/Edu963/kith/internal/agent"
+	"github.com/Edu963/kith/internal/ambient"
 	"github.com/Edu963/kith/internal/approval"
 	"github.com/Edu963/kith/internal/budget"
 	"github.com/Edu963/kith/internal/commands"
@@ -23,6 +25,7 @@ import (
 	"github.com/Edu963/kith/internal/matrix"
 	"github.com/Edu963/kith/internal/memory"
 	"github.com/Edu963/kith/internal/observability"
+	"github.com/Edu963/kith/internal/scheduler"
 	"github.com/Edu963/kith/internal/store"
 	"github.com/Edu963/kith/internal/store/sqlstore"
 	"github.com/Edu963/kith/internal/tools"
@@ -49,6 +52,8 @@ type Bot struct {
 	commands  *commands.Router
 	tools     *tools.Manager
 	approvals *approval.Registry
+	ambient   *ambient.Service
+	scheduler *scheduler.Scheduler
 	closers   []func() error
 }
 
@@ -156,7 +161,24 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		Log: log.With("component", "agent"), OperatorInstructions: operator, Memory: mem,
 		Tools: b.tools, Approvals: b.approvals, Budget: &budget.Guard{Cfg: cfg, Store: st},
 	})
-	b.commands = commands.New(commands.Deps{Cfg: cfg, Chat: chat, Store: st, Log: log.With("component", "commands"), Tools: b.tools})
+	guard := &budget.Guard{Cfg: cfg, Store: st}
+	b.ambient = &ambient.Service{
+		Cfg: cfg, Store: st, Chat: chat, LLM: b.llm, Runner: b.runner, Budget: guard,
+		Metrics: b.metrics, Log: log.With("component", "ambient"),
+	}
+	cmdDeps := commands.Deps{Cfg: cfg, Chat: chat, Store: st, Log: log.With("component", "commands"), Tools: b.tools}
+	if cfg.Scheduler.Enabled {
+		loc, err := time.LoadLocation(cfg.Scheduler.Timezone)
+		if err != nil {
+			return nil, fmt.Errorf("scheduler.timezone: %w", err)
+		}
+		b.scheduler = scheduler.New(st, loc, b.runSchedule, nil, log.With("component", "scheduler"))
+		if err := b.scheduler.Load(ctx); err != nil {
+			return nil, fmt.Errorf("load schedules: %w", err)
+		}
+		cmdDeps.Scheduler = b.scheduler
+	}
+	b.commands = commands.New(cmdDeps)
 	b.health.Register("matrix_sync", chat.Ready)
 	chat.SetHandler(b)
 	ok = true
@@ -195,6 +217,9 @@ func (b *Bot) Run(ctx context.Context) error {
 		return observability.Serve(gctx, b.cfg.HTTP.Listen, observability.Handler(b.health, b.metrics), b.log)
 	})
 	b.tools.Start(gctx)
+	if b.scheduler != nil {
+		g.Go(func() error { return b.scheduler.Run(gctx) })
+	}
 	g.Go(func() error { return b.chat.Run(gctx) })
 	err := g.Wait()
 	if errors.Is(err, context.Canceled) {
@@ -230,6 +255,9 @@ func (b *Bot) HandleMessage(ctx context.Context, m *matrix.Message) {
 	case b.chat.IsDirect(ctx, m.RoomID):
 		trigger = agent.TriggerDM
 	default:
+		if b.ambient.Eligible(m) {
+			go b.ambient.Consider(ctx, m)
+		}
 		return
 	}
 	task := agent.Task{
@@ -237,6 +265,23 @@ func (b *Bot) HandleMessage(ctx context.Context, m *matrix.Message) {
 		Requester: m.Sender, RequesterName: m.SenderName, Text: m.Body, Trigger: trigger,
 	}
 	go b.runner.Run(ctx, task)
+}
+
+// runSchedule posts a header for a scheduled task and answers in its thread.
+func (b *Bot) runSchedule(ctx context.Context, sch store.Schedule) {
+	room := id.RoomID(sch.RoomID)
+	header := fmt.Sprintf("⏰ **Scheduled task #%d:** %s", sch.ID, sch.Task)
+	evt, err := b.chat.Send(ctx, room, matrix.Outgoing{Markdown: header, Notice: true})
+	if err != nil {
+		b.log.Warn("scheduled task: post header failed", "schedule_id", sch.ID, "room_id", room, "err", err)
+		b.metrics.ScheduledRuns.WithLabelValues("error").Inc()
+		return
+	}
+	out := b.runner.Run(ctx, agent.Task{
+		RoomID: room, ThreadRoot: evt, ReplyTo: evt, Requester: id.UserID(sch.CreatedBy),
+		Text: sch.Task, Trigger: agent.TriggerSchedule,
+	})
+	b.metrics.ScheduledRuns.WithLabelValues(out.Outcome).Inc()
 }
 
 // threadRootFor returns the thread to answer in: the existing thread, or a
@@ -252,4 +297,20 @@ func threadRootFor(m *matrix.Message) id.EventID {
 func (b *Bot) HandleReaction(ctx context.Context, re *matrix.Reaction) {
 	b.metrics.EventsReceived.WithLabelValues("reaction").Inc()
 	b.approvals.HandleReaction(ctx, re)
+}
+
+// RunScheduleNow runs a stored schedule immediately (operations and tests;
+// cron timing itself is covered by the scheduler's fake-clock tests).
+func (b *Bot) RunScheduleNow(ctx context.Context, roomID id.RoomID, scheduleID int64) error {
+	list, err := b.store.ListSchedules(ctx, string(roomID))
+	if err != nil {
+		return err
+	}
+	for _, s := range list {
+		if s.ID == scheduleID {
+			b.runSchedule(ctx, s)
+			return nil
+		}
+	}
+	return store.ErrNotFound
 }

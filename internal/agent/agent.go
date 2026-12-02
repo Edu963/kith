@@ -209,7 +209,7 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 		reply.newTurn()
 		resp, err := r.d.LLM.Stream(ctx, llm.Request{
 			Model: model, System: built.System, Messages: messages, Tools: llmTools,
-			MaxTokens: cfg.Anthropic.MaxTokens, Effort: cfg.Anthropic.Effort, Fallback: true, Purpose: store.PurposeTask,
+			MaxTokens: cfg.Anthropic.MaxTokens, Effort: cfg.Anthropic.Effort, Fallback: true, Purpose: purposeFor(t.Trigger),
 		}, reply.onText)
 		if err != nil {
 			r.d.Metrics.ModelCalls.WithLabelValues(model, "error").Inc()
@@ -218,7 +218,7 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 			final = "⚠️ Sorry — " + llm.UserFacingError(err)
 			break
 		}
-		r.record(ctx, t, out.TaskID, resp, store.PurposeTask, &out)
+		r.record(ctx, t, out.TaskID, resp, purposeFor(t.Trigger), &out)
 		messages = append(messages, resp.AssistantMessage())
 
 		if resp.StopReason == llm.StopRefusal {
@@ -336,6 +336,24 @@ func (r *Runner) execTool(ctx context.Context, st *taskState, u llm.Block) llm.B
 		return r.runMCPTool(ctx, st, t, u)
 	}
 	return toolError(u, fmt.Sprintf("unknown tool %q", u.ToolName))
+}
+
+// RecordUsage stores usage for a model call made outside a task (e.g. the
+// ambient gate) and returns its cost in micro-USD.
+func (r *Runner) RecordUsage(ctx context.Context, room id.RoomID, taskID string, resp *llm.Response, purpose string) int64 {
+	return r.record(ctx, Task{RoomID: room}, taskID, resp, purpose, nil)
+}
+
+// purposeFor maps a trigger to the usage purpose of its model calls.
+func purposeFor(trigger string) string {
+	switch trigger {
+	case TriggerAmbient:
+		return store.PurposeAmbient
+	case TriggerSchedule:
+		return store.PurposeSchedule
+	default:
+		return store.PurposeTask
+	}
 }
 
 // record stores usage for one model call.
