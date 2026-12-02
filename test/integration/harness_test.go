@@ -26,6 +26,7 @@ import (
 	"github.com/Edu963/kith/internal/bot"
 	"github.com/Edu963/kith/internal/config"
 	"github.com/Edu963/kith/internal/dbopen"
+	"github.com/Edu963/kith/internal/llm/fakeapi"
 	"github.com/Edu963/kith/internal/testutil/synapseadmin"
 )
 
@@ -224,8 +225,6 @@ func threadReply(room id.RoomID, sender id.UserID, root id.EventID, contains str
 }
 
 // latestBody follows m.replace edits and returns the newest body of target.
-//
-//nolint:unused // used by later milestones
 func (tc *testClient) latestBody(target id.EventID) string {
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
@@ -246,6 +245,7 @@ func (tc *testClient) latestBody(target id.EventID) string {
 }
 
 type runningBot struct {
+	api    *fakeapi.Server
 	bot    *bot.Bot
 	cfg    *config.Config
 	userID id.UserID
@@ -285,6 +285,10 @@ func (e *env) startBotAs(t *testing.T, acct botAccount, mutate func(*config.Conf
 	cfg.Secrets.MatrixPassword = config.NewSecret(acct.pw)
 	cfg.Secrets.PickleKey = config.NewSecret(acct.pickle)
 	cfg.Secrets.AnthropicAPIKey = config.NewSecret("sk-ant-test-not-real")
+	api := fakeapi.New()
+	t.Cleanup(api.Close)
+	cfg.Anthropic.BaseURL = api.URL
+	cfg.Agent.StreamEditInterval = 300 * time.Millisecond
 	if mutate != nil {
 		mutate(&cfg)
 	}
@@ -294,7 +298,7 @@ func (e *env) startBotAs(t *testing.T, acct botAccount, mutate func(*config.Conf
 	}
 	log := slog.New(slog.NewTextHandler(testWriter{t}, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx, cancel := context.WithCancel(context.Background())
-	rb := &runningBot{cfg: &cfg, userID: userID, cancel: cancel, done: make(chan error, 1)}
+	rb := &runningBot{api: api, cfg: &cfg, userID: userID, cancel: cancel, done: make(chan error, 1)}
 	ready := make(chan *bot.Bot, 1)
 	go func() {
 		rb.done <- bot.Run(ctx, &cfg, log, bot.Options{Version: "it", OnReady: func(b *bot.Bot) { ready <- b }})

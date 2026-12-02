@@ -24,7 +24,8 @@ func TestEchoInThread(t *testing.T) {
 			room := alice.createRoom(encrypted, b.userID)
 			alice.waitJoined(room, b.userID)
 			trigger := alice.mention(room, b.userID, "hello there")
-			reply := alice.waitFor(60*time.Second, "echo reply in thread", threadReply(room, b.userID, trigger, "hello there"))
+			alice.waitReply(room, b.userID, trigger, "hello there", 60*time.Second)
+			reply := alice.waitFor(5*time.Second, "reply event", threadReply(room, b.userID, trigger, ""))
 			if encrypted && !reply.Mautrix.WasEncrypted {
 				t.Fatalf("reply in encrypted room was not encrypted")
 			}
@@ -46,7 +47,7 @@ func TestDirectMessageTriggersWithoutMention(t *testing.T) {
 	room := alice.createRoomOpts(true, true, b.userID)
 	alice.waitJoined(room, b.userID)
 	trigger := alice.say(room, "ping in a DM")
-	alice.waitFor(60*time.Second, "DM reply", threadReply(room, b.userID, trigger, "ping in a DM"))
+	alice.waitReply(room, b.userID, trigger, "ping in a DM", 60*time.Second)
 }
 
 // The bot cross-signs its own device on first start, and after a restart it
@@ -80,5 +81,5 @@ func TestCrossSigningAndRestart(t *testing.T) {
 	room := alice.createRoom(true, b2.userID)
 	alice.waitJoined(room, b2.userID)
 	trigger := alice.mention(room, b2.userID, "after restart")
-	alice.waitFor(60*time.Second, "reply after restart", threadReply(room, b2.userID, trigger, "after restart"))
+	alice.waitReply(room, b2.userID, trigger, "after restart", 60*time.Second)
 }

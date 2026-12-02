@@ -3,6 +3,9 @@
 package integration
 
 import (
+	"strings"
+	"time"
+
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 )
@@ -30,5 +33,35 @@ func dumpFrom(tc *testClient, room id.RoomID, sender id.UserID) {
 		if evt.RoomID == room && evt.Sender == sender && evt.Type == event.EventMessage {
 			tc.t.Logf("bot event %s body=%q encrypted=%v", evt.ID, evt.Content.AsMessage().Body, evt.Mautrix.WasEncrypted)
 		}
+	}
+}
+
+// waitReply waits for a bot reply in the thread whose latest (edited) body
+// contains want, and returns that body.
+func (tc *testClient) waitReply(room id.RoomID, bot id.UserID, root id.EventID, want string, timeout time.Duration) string {
+	tc.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		tc.mu.Lock()
+		var candidates []id.EventID
+		for _, evt := range tc.events {
+			if threadReply(room, bot, root, "")(evt) {
+				candidates = append(candidates, evt.ID)
+			}
+		}
+		tc.mu.Unlock()
+		for _, c := range candidates {
+			if body := tc.latestBody(c); strings.Contains(body, want) {
+				return body
+			}
+		}
+		if time.Now().After(deadline) {
+			var bodies []string
+			for _, c := range candidates {
+				bodies = append(bodies, tc.latestBody(c))
+			}
+			tc.t.Fatalf("timed out waiting for reply containing %q; replies so far: %q", want, bodies)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }

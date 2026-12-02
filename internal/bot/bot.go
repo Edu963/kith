@@ -7,16 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
-	"strings"
 
 	"golang.org/x/sync/errgroup"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/Edu963/kith/internal/agent"
 	"github.com/Edu963/kith/internal/config"
 	"github.com/Edu963/kith/internal/dbopen"
+	"github.com/Edu963/kith/internal/llm"
 	"github.com/Edu963/kith/internal/matrix"
 	"github.com/Edu963/kith/internal/observability"
+	"github.com/Edu963/kith/internal/store"
+	"github.com/Edu963/kith/internal/store/sqlstore"
 )
 
 // Options carries build-time information and test hooks.
@@ -33,6 +37,10 @@ type Bot struct {
 	metrics *observability.Metrics
 	health  *observability.Health
 	chat    *matrix.Client
+	store   store.Store
+	llm     llm.Client
+	pricer  *llm.Pricer
+	runner  *agent.Runner
 	closers []func() error
 }
 
@@ -58,6 +66,36 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger) (*Bot, error
 			b.Close()
 		}
 	}()
+
+	st, err := b.openStore(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	b.store = st
+	b.closers = append(b.closers, st.Close)
+	b.health.Register("database", st.Ping)
+
+	operator := ""
+	if p := cfg.Agent.SystemPromptFile; p != "" {
+		raw, err := os.ReadFile(p) //nolint:gosec // operator-provided path
+		if err != nil {
+			return nil, fmt.Errorf("read agent.system_prompt_file: %w", err)
+		}
+		operator = string(raw)
+	}
+	b.pricer = llm.NewPricer(cfg.Anthropic.Pricing)
+	for _, m := range []string{cfg.Anthropic.Model, cfg.Anthropic.CheapModel} {
+		if !b.pricer.Known(m) {
+			log.Warn("no price known for model; costs are estimated at the most expensive known rate — set anthropic.pricing", "model", m)
+		}
+	}
+	b.llm = llm.NewAnthropic(llm.AnthropicOptions{
+		APIKey: cfg.Secrets.AnthropicAPIKey, BaseURL: cfg.Anthropic.BaseURL, MaxRetries: cfg.Anthropic.MaxRetries,
+		RefusalFallback: cfg.Anthropic.RefusalFallback, Log: log.With("component", "llm"),
+	})
+	if cfg.Secrets.AnthropicAPIKey.Empty() {
+		log.Warn("ANTHROPIC_API_KEY is not set; model calls will fail unless the SDK finds other credentials")
+	}
 
 	mdb, dialect, err := b.openMatrixDB(ctx)
 	if err != nil {
@@ -91,11 +129,25 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger) (*Bot, error
 	}
 	b.chat = chat
 	b.closers = append(b.closers, chat.Close)
+	b.runner = agent.New(agent.Deps{
+		Cfg: cfg, Chat: chat, LLM: b.llm, Store: st, Pricer: b.pricer, Metrics: b.metrics,
+		Log: log.With("component", "agent"), OperatorInstructions: operator,
+	})
 	b.health.Register("matrix_sync", chat.Ready)
 	chat.SetHandler(b)
 	ok = true
 	return b, nil
 }
+
+func (b *Bot) openStore(ctx context.Context) (store.Store, error) {
+	if b.cfg.Storage.Driver == "postgres" {
+		return sqlstore.OpenPostgres(ctx, b.cfg.Secrets.PostgresDSN.Reveal())
+	}
+	return sqlstore.OpenSQLite(ctx, b.cfg.Storage.SQLitePath)
+}
+
+// Store returns the store.
+func (b *Bot) Store() store.Store { return b.store }
 
 func (b *Bot) openMatrixDB(ctx context.Context) (*sql.DB, string, error) {
 	if b.cfg.Storage.Driver == "postgres" {
@@ -142,14 +194,20 @@ func (b *Bot) HandleMessage(ctx context.Context, m *matrix.Message) {
 	if m.IsNotice {
 		return // never react to other bots' notices
 	}
-	if !b.isTrigger(ctx, m) {
+	trigger := ""
+	switch {
+	case m.MentionsBot || m.RepliesToBot:
+		trigger = agent.TriggerMention
+	case b.chat.IsDirect(ctx, m.RoomID):
+		trigger = agent.TriggerDM
+	default:
 		return
 	}
-	go b.echo(context.WithoutCancel(ctx), m)
-}
-
-func (b *Bot) isTrigger(ctx context.Context, m *matrix.Message) bool {
-	return m.MentionsBot || m.RepliesToBot || b.chat.IsDirect(ctx, m.RoomID)
+	task := agent.Task{
+		RoomID: m.RoomID, ThreadRoot: threadRootFor(m), ReplyTo: m.EventID,
+		Requester: m.Sender, RequesterName: m.SenderName, Text: m.Body, Trigger: trigger,
+	}
+	go b.runner.Run(ctx, task)
 }
 
 // threadRootFor returns the thread to answer in: the existing thread, or a
@@ -159,16 +217,6 @@ func threadRootFor(m *matrix.Message) id.EventID {
 		return m.ThreadRoot
 	}
 	return m.EventID
-}
-
-func (b *Bot) echo(ctx context.Context, m *matrix.Message) {
-	text := strings.TrimSpace(m.Body)
-	_, err := b.chat.Send(ctx, m.RoomID, matrix.Outgoing{
-		Markdown: "echo: " + text, ThreadRoot: threadRootFor(m), ReplyTo: m.EventID,
-	})
-	if err != nil {
-		b.log.Warn("send failed", "room_id", m.RoomID, "err", err)
-	}
 }
 
 // HandleReaction implements matrix.Handler.

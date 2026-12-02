@@ -1,0 +1,263 @@
+// Package agent runs one task: gather room context, call the model, run
+// tools (with approval for writes), stream the answer into the thread and
+// record usage, memory and audit events.
+package agent
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"maunium.net/go/mautrix/id"
+
+	"github.com/Edu963/kith/internal/config"
+	"github.com/Edu963/kith/internal/llm"
+	"github.com/Edu963/kith/internal/matrix"
+	"github.com/Edu963/kith/internal/observability"
+	"github.com/Edu963/kith/internal/prompt"
+	"github.com/Edu963/kith/internal/store"
+)
+
+// Trigger kinds.
+const (
+	TriggerMention  = "mention"
+	TriggerDM       = "dm"
+	TriggerAmbient  = "ambient"
+	TriggerSchedule = "schedule"
+)
+
+// Task is one request to the agent.
+type Task struct {
+	RoomID        id.RoomID
+	ThreadRoot    id.EventID // thread to answer in
+	ReplyTo       id.EventID // the triggering event (excluded from history)
+	Requester     id.UserID
+	RequesterName string
+	Text          string
+	Trigger       string
+}
+
+// Deps are the runner's collaborators. Optional ones may be nil.
+type Deps struct {
+	Cfg     *config.Config
+	Chat    matrix.Chat
+	LLM     llm.Client
+	Store   store.Store
+	Pricer  *llm.Pricer
+	Metrics *observability.Metrics
+	Log     *slog.Logger
+	// OperatorInstructions is the content of agent.system_prompt_file.
+	OperatorInstructions string
+}
+
+// Runner executes tasks with bounded concurrency.
+type Runner struct {
+	d   Deps
+	sem chan struct{}
+}
+
+// New creates a Runner.
+func New(d Deps) *Runner {
+	if d.Log == nil {
+		d.Log = slog.New(slog.DiscardHandler)
+	}
+	if d.Metrics == nil {
+		d.Metrics = observability.NewMetrics()
+	}
+	if d.Pricer == nil {
+		d.Pricer = llm.NewPricer(d.Cfg.Anthropic.Pricing)
+	}
+	return &Runner{d: d, sem: make(chan struct{}, d.Cfg.Agent.MaxConcurrentTasks)}
+}
+
+// Outcome summarises a finished task.
+type Outcome struct {
+	TaskID  string
+	Reply   id.EventID
+	Text    string
+	Usage   llm.Usage
+	Cost    int64
+	Turns   int
+	Outcome string // ok, error, refused, budget
+}
+
+func newTaskID() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return "t_" + hex.EncodeToString(b)
+}
+
+// Run executes a task synchronously.
+func (r *Runner) Run(ctx context.Context, t Task) Outcome {
+	select {
+	case r.sem <- struct{}{}:
+	case <-ctx.Done():
+		return Outcome{Outcome: "error"}
+	}
+	defer func() { <-r.sem }()
+	r.d.Metrics.ActiveTasks.Inc()
+	defer r.d.Metrics.ActiveTasks.Dec()
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, r.d.Cfg.Agent.TaskTimeout)
+	defer cancel()
+	out := r.run(ctx, t)
+	r.d.Metrics.TasksTotal.WithLabelValues(t.Trigger, out.Outcome).Inc()
+	r.d.Metrics.TaskDuration.Observe(time.Since(start).Seconds())
+	r.d.Log.Info("task finished", "task_id", out.TaskID, "room_id", t.RoomID, "trigger", t.Trigger,
+		"outcome", out.Outcome, "turns", out.Turns, "tokens", out.Usage.Total(), "cost_microusd", out.Cost,
+		"duration", time.Since(start).Round(time.Millisecond).String())
+	return out
+}
+
+func (r *Runner) run(ctx context.Context, t Task) Outcome {
+	out := Outcome{TaskID: newTaskID(), Outcome: "ok"}
+	log := r.d.Log.With("task_id", out.TaskID, "room_id", t.RoomID)
+	cfg := r.d.Cfg
+
+	roomCfg, err := r.d.Store.GetRoomConfig(ctx, string(t.RoomID))
+	if err != nil {
+		log.Error("load room config", "err", err)
+	}
+	model := cfg.Anthropic.Model
+	if roomCfg.Model != "" {
+		model = roomCfg.Model
+	}
+
+	r.d.Chat.SetTyping(ctx, t.RoomID, true)
+	defer r.d.Chat.SetTyping(context.WithoutCancel(ctx), t.RoomID, false)
+
+	in := r.gather(ctx, t, roomCfg)
+	built := prompt.Build(in)
+	log.Debug("prompt built", "history_included", built.Included, "history_dropped", built.Dropped)
+
+	messages := []llm.Message{llm.UserText(built.User)}
+	reply := newReplyStreamer(ctx, r.d.Chat, t.RoomID, t.ThreadRoot, t.ReplyTo, cfg.Agent.StreamEditInterval, log)
+
+	var final string
+	for turn := 0; turn < cfg.Agent.MaxTurns; turn++ {
+		out.Turns++
+		reply.newTurn()
+		resp, err := r.d.LLM.Stream(ctx, llm.Request{
+			Model: model, System: built.System, Messages: messages,
+			MaxTokens: cfg.Anthropic.MaxTokens, Effort: cfg.Anthropic.Effort, Fallback: true, Purpose: store.PurposeTask,
+		}, reply.onText)
+		if err != nil {
+			r.d.Metrics.ModelCalls.WithLabelValues(model, "error").Inc()
+			log.Warn("model call failed", "err", err)
+			out.Outcome = "error"
+			final = "⚠️ Sorry — " + llm.UserFacingError(err)
+			break
+		}
+		r.record(ctx, t, out.TaskID, resp, store.PurposeTask, &out)
+		messages = append(messages, resp.AssistantMessage())
+
+		if resp.StopReason == llm.StopRefusal {
+			out.Outcome = "refused"
+			final = "I can't help with that request."
+			break
+		}
+		uses := resp.ToolUses()
+		if resp.StopReason != llm.StopToolUse || len(uses) == 0 {
+			final = resp.Text()
+			if resp.StopReason == llm.StopMaxTokens {
+				final += "\n\n_(answer cut off: reached the output limit)_"
+			}
+			break
+		}
+		// Tools arrive in M5; until then every call is answered with an error.
+		var results []llm.Block
+		for _, u := range uses {
+			results = append(results, llm.Block{Type: llm.BlockToolResult, ToolUseID: u.ToolUseID, Result: "tool not available", IsError: true})
+		}
+		messages = append(messages, llm.Message{Role: "user", Blocks: results})
+		if turn == cfg.Agent.MaxTurns-1 {
+			final = "I stopped after the maximum number of steps without finishing. Try narrowing the request."
+		}
+	}
+	if strings.TrimSpace(final) == "" {
+		final = "_(no answer)_"
+	}
+	out.Text = final
+	out.Reply = reply.finish(context.WithoutCancel(ctx), final)
+	return out
+}
+
+// record stores usage for one model call.
+func (r *Runner) record(ctx context.Context, t Task, taskID string, resp *llm.Response, purpose string, out *Outcome) {
+	cost := r.d.Pricer.CostMicros(resp.Model, resp.Usage)
+	if out != nil {
+		out.Usage.Add(resp.Usage)
+		out.Cost += cost
+	}
+	r.d.Metrics.ModelCalls.WithLabelValues(resp.Model, "ok").Inc()
+	r.d.Metrics.ModelTokens.WithLabelValues(resp.Model, "input").Add(float64(resp.Usage.InputTokens))
+	r.d.Metrics.ModelTokens.WithLabelValues(resp.Model, "output").Add(float64(resp.Usage.OutputTokens))
+	r.d.Metrics.ModelTokens.WithLabelValues(resp.Model, "cache_read").Add(float64(resp.Usage.CacheReadTokens))
+	r.d.Metrics.ModelTokens.WithLabelValues(resp.Model, "cache_write").Add(float64(resp.Usage.CacheWriteTokens))
+	r.d.Metrics.ModelCostMicros.WithLabelValues(resp.Model).Add(float64(cost))
+	err := r.d.Store.RecordUsage(context.WithoutCancel(ctx), store.UsageRecord{
+		RoomID: string(t.RoomID), TaskID: taskID, Model: resp.Model, Purpose: purpose,
+		InputTokens: resp.Usage.InputTokens, OutputTokens: resp.Usage.OutputTokens,
+		CacheRead: resp.Usage.CacheReadTokens, CacheWrite: resp.Usage.CacheWriteTokens, CostMicros: cost,
+	})
+	if err != nil {
+		r.d.Log.Error("record usage", "err", err)
+	}
+}
+
+// gather collects memory and history for the prompt.
+func (r *Runner) gather(ctx context.Context, t Task, roomCfg store.RoomConfig) prompt.Input {
+	cfg := r.d.Cfg
+	in := prompt.Input{
+		BotName: cfg.Agent.Name, BotUserID: string(r.d.Chat.BotUserID()), RoomID: string(t.RoomID),
+		Trigger: t.Trigger, Requester: string(t.Requester), RequesterName: t.RequesterName,
+		Request: t.Text, Now: time.Now(),
+		HistoryBudget: cfg.Agent.HistoryTokenBudget, MemoryBudget: cfg.Agent.MemoryTokenBudget,
+		OperatorInstructions: r.d.OperatorInstructions, RoomInstructions: roomCfg.SystemAddendum,
+	}
+	if items, err := r.d.Store.ListMemory(ctx, string(t.RoomID)); err == nil {
+		in.Memory = items
+	}
+	if links, err := r.d.Store.ListLinks(ctx, string(t.RoomID)); err == nil {
+		for _, l := range links {
+			if items, err := r.d.Store.ListMemory(ctx, l.ToRoom); err == nil && len(items) > 0 {
+				in.Linked = append(in.Linked, prompt.LinkedMemory{RoomID: l.ToRoom, Items: items})
+			}
+		}
+	}
+	limit := cfg.Agent.HistoryMaxMessages
+	inThread := map[id.EventID]bool{}
+	if t.ThreadRoot != "" && t.ThreadRoot != t.ReplyTo {
+		for _, e := range r.d.Chat.ThreadHistory(ctx, t.RoomID, t.ThreadRoot, limit) {
+			inThread[e.EventID] = true
+			if e.EventID != t.ReplyTo {
+				in.Thread = append(in.Thread, toPromptMessage(e))
+			}
+		}
+	}
+	for _, e := range r.d.Chat.RoomHistory(ctx, t.RoomID, limit) {
+		if e.EventID == t.ReplyTo || inThread[e.EventID] || e.ThreadRoot != "" {
+			continue
+		}
+		in.Room = append(in.Room, toPromptMessage(e))
+	}
+	return in
+}
+
+func toPromptMessage(e matrix.HistoryEntry) prompt.Message {
+	return prompt.Message{ID: string(e.EventID), Sender: string(e.Sender), SenderName: e.SenderName, Body: e.Body, At: e.Timestamp, FromBot: e.FromBot}
+}
+
+// ErrBusy is returned when the runner cannot accept more work.
+var ErrBusy = errors.New("agent busy")
+
+// String implements fmt.Stringer for logs.
+func (t Task) String() string {
+	return fmt.Sprintf("task{room=%s trigger=%s requester=%s}", t.RoomID, t.Trigger, t.Requester)
+}
