@@ -188,9 +188,12 @@ type PII struct {
 
 // PIIHTTP configures the HTTP sidecar filter.
 type PIIHTTP struct {
-	URL        string        `yaml:"url"`
-	RedactPath string        `yaml:"redact_path"`
-	Timeout    time.Duration `yaml:"timeout"`
+	URL        string `yaml:"url"`
+	RedactPath string `yaml:"redact_path"`
+	// RestorePath, if set, is called to restore placeholders when the
+	// redact response carries no token map (vault-style filters).
+	RestorePath string        `yaml:"restore_path"`
+	Timeout     time.Duration `yaml:"timeout"`
 }
 
 // Secrets holds credentials loaded from the environment or files.

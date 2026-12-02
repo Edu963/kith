@@ -32,12 +32,13 @@ func describeTool(t tools.Tool) string {
 func (r *Runner) runMCPTool(ctx context.Context, st *taskState, t tools.Tool, u llm.Block) llm.Block {
 	cfg := r.d.Cfg
 	log := r.d.Log.With("task_id", st.taskID, "room_id", st.task.RoomID, "tool", t.ID())
+	input := st.pii.RestoreJSON(ctx, u.Input) // the model works with placeholders; tools get real values
 	idx := st.tracker.AddActivity(fmt.Sprintf("🔧 `%s`", t.ID()), checklist.InProgress)
 	st.tracker.Flush(ctx)
 
 	details := map[string]any{"tool": t.ID(), "class": string(t.Class)}
 	if cfg.Audit.LogContent {
-		details["arguments"] = string(u.Input)
+		details["arguments"] = string(input)
 	}
 	finish := func(status checklist.Status, detail, outcome string) {
 		st.tracker.UpdateActivity(idx, status, detail)
@@ -55,7 +56,7 @@ func (r *Runner) runMCPTool(ctx context.Context, st *taskState, t tools.Tool, u 
 		level := policy.ApprovalLevel(cfg, st.roomCfg)
 		d, err := r.d.Approvals.Request(ctx, approval.Ask{
 			Room: st.task.RoomID, ThreadRoot: st.task.ThreadRoot, Requester: st.task.Requester,
-			Tool: t.ID(), Arguments: prettyJSON(st.restore(string(u.Input))), MinLevel: level, Timeout: cfg.Tools.ApprovalTimeout,
+			Tool: t.ID(), Arguments: prettyJSON(string(input)), MinLevel: level, Timeout: cfg.Tools.ApprovalTimeout,
 		})
 		r.d.Metrics.Approvals.WithLabelValues(string(d.Outcome)).Inc()
 		actor := string(d.By)
@@ -81,7 +82,7 @@ func (r *Runner) runMCPTool(ctx context.Context, st *taskState, t tools.Tool, u 
 	}
 
 	start := time.Now()
-	res, err := r.d.Tools.Call(ctx, t, u.Input)
+	res, err := r.d.Tools.Call(ctx, t, input)
 	details["duration_ms"] = time.Since(start).Milliseconds()
 	switch {
 	case err != nil:

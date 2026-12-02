@@ -25,6 +25,7 @@ import (
 	"github.com/Edu963/kith/internal/matrix"
 	"github.com/Edu963/kith/internal/memory"
 	"github.com/Edu963/kith/internal/observability"
+	"github.com/Edu963/kith/internal/pii"
 	"github.com/Edu963/kith/internal/policy"
 	"github.com/Edu963/kith/internal/prompt"
 	"github.com/Edu963/kith/internal/store"
@@ -76,6 +77,8 @@ type Deps struct {
 	Approvals *approval.Registry
 	// Budget enforces spend caps (optional).
 	Budget *budget.Guard
+	// PII redacts text sent to the model (optional; nil = no filter).
+	PII pii.Filter
 }
 
 // Runner executes tasks with bounded concurrency.
@@ -118,6 +121,7 @@ type taskState struct {
 	tracker *checklist.Tracker
 	// restore maps model-space text (possibly PII-redacted) back to real text.
 	restore func(string) string
+	pii     *pii.Session
 }
 
 func newTaskID() string {
@@ -183,13 +187,20 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 	built := prompt.Build(in)
 	log.Debug("prompt built", "history_included", built.Included, "history_dropped", built.Dropped)
 
-	messages := []llm.Message{llm.UserText(built.User)}
+	session := pii.NewSession(r.d.PII)
+	userText, err := session.Redact(ctx, built.User)
+	if err != nil {
+		return r.failPII(ctx, t, &out, err)
+	}
+	messages := []llm.Message{llm.UserText(userText)}
 	reply := newReplyStreamer(ctx, r.d.Chat, t.RoomID, t.ThreadRoot, t.ReplyTo, cfg.Agent.StreamEditInterval, log)
 	st := &taskState{
 		task: t, taskID: out.TaskID, roomCfg: roomCfg, tools: map[string]tools.Tool{},
 		tracker: checklist.New(r.d.Chat, t.RoomID, t.ThreadRoot, log),
-		restore: func(s string) string { return s },
+		pii:     session,
+		restore: func(s string) string { return session.Restore(ctx, s) },
 	}
+	reply.transform = st.restore
 	llmTools := []llm.Tool{checklistToolDef()}
 	for _, rt := range roomTools {
 		st.tools[rt.ModelName] = rt
@@ -228,15 +239,27 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 		}
 		uses := resp.ToolUses()
 		if resp.StopReason != llm.StopToolUse || len(uses) == 0 {
-			final = resp.Text()
+			final = st.restore(resp.Text())
 			if resp.StopReason == llm.StopMaxTokens {
 				final += "\n\n_(answer cut off: reached the output limit)_"
 			}
 			break
 		}
 		var results []llm.Block
+		var piiErr error
 		for _, u := range uses {
-			results = append(results, r.execTool(ctx, st, u))
+			res := r.execTool(ctx, st, u)
+			if res.Result, piiErr = st.pii.Redact(ctx, res.Result); piiErr != nil {
+				break
+			}
+			results = append(results, res)
+		}
+		if piiErr != nil {
+			r.d.Metrics.PIIFilterErrors.Inc()
+			log.Error("privacy filter failed on tool output; stopping task", "err", piiErr)
+			out.Outcome = "pii_error"
+			final = piiUnavailableMsg
+			break
 		}
 		messages = append(messages, llm.Message{Role: "user", Blocks: results})
 		if turn == cfg.Agent.MaxTurns-1 {
@@ -264,6 +287,23 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 		}
 	}
 	return out
+}
+
+const piiUnavailableMsg = "⚠️ The privacy filter is unavailable, so nothing more was sent to the model. Please try again later."
+
+// failPII ends a task before any model call because redaction failed.
+func (r *Runner) failPII(ctx context.Context, t Task, out *Outcome, err error) Outcome {
+	r.d.Metrics.PIIFilterErrors.Inc()
+	r.d.Log.Error("privacy filter failed; not calling the model", "task_id", out.TaskID, "room_id", t.RoomID, "err", err)
+	r.audit(ctx, store.AuditEvent{RoomID: string(t.RoomID), Actor: string(t.Requester), Action: "pii.unavailable", Target: out.TaskID})
+	out.Outcome = "pii_error"
+	out.Text = piiUnavailableMsg
+	evt, sendErr := r.d.Chat.Send(ctx, t.RoomID, matrix.Outgoing{Markdown: piiUnavailableMsg, Notice: true, ThreadRoot: t.ThreadRoot, ReplyTo: t.ReplyTo})
+	if sendErr != nil {
+		r.d.Log.Warn("send pii failure notice", "err", sendErr)
+	}
+	out.Reply = evt
+	return *out
 }
 
 // checkBudget returns a refusal message when a cap is reached. Errors

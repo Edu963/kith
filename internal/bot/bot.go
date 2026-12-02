@@ -25,6 +25,7 @@ import (
 	"github.com/Edu963/kith/internal/matrix"
 	"github.com/Edu963/kith/internal/memory"
 	"github.com/Edu963/kith/internal/observability"
+	"github.com/Edu963/kith/internal/pii"
 	"github.com/Edu963/kith/internal/scheduler"
 	"github.com/Edu963/kith/internal/store"
 	"github.com/Edu963/kith/internal/store/sqlstore"
@@ -146,8 +147,13 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	}
 	b.chat = chat
 	b.closers = append(b.closers, chat.Close)
+	filter := pii.New(cfg.PII, cfg.Secrets.PIIToken)
+	if filter.Enabled() {
+		log.Info("privacy filter enabled; model calls fail closed if it is unreachable", "url", cfg.PII.HTTP.URL)
+	}
+	oneShot := &pii.Client{Inner: b.llm, Filter: filter, OnError: func() { b.metrics.PIIFilterErrors.Inc() }}
 	mem := &memory.Updater{
-		LLM: b.llm, Store: st, Model: cfg.Anthropic.CheapModel, Effort: cfg.Anthropic.CheapEffort,
+		LLM: oneShot, Store: st, Model: cfg.Anthropic.CheapModel, Effort: cfg.Anthropic.CheapEffort,
 		MaxItems: cfg.Agent.MemoryMaxItems, Log: log.With("component", "memory"),
 	}
 	b.tools = tools.New(cfg.Tools, version, log.With("component", "tools"))
@@ -159,11 +165,11 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	b.runner = agent.New(agent.Deps{
 		Cfg: cfg, Chat: chat, LLM: b.llm, Store: st, Pricer: b.pricer, Metrics: b.metrics,
 		Log: log.With("component", "agent"), OperatorInstructions: operator, Memory: mem,
-		Tools: b.tools, Approvals: b.approvals, Budget: &budget.Guard{Cfg: cfg, Store: st},
+		Tools: b.tools, Approvals: b.approvals, Budget: &budget.Guard{Cfg: cfg, Store: st}, PII: filter,
 	})
 	guard := &budget.Guard{Cfg: cfg, Store: st}
 	b.ambient = &ambient.Service{
-		Cfg: cfg, Store: st, Chat: chat, LLM: b.llm, Runner: b.runner, Budget: guard,
+		Cfg: cfg, Store: st, Chat: chat, LLM: oneShot, Runner: b.runner, Budget: guard,
 		Metrics: b.metrics, Log: log.With("component", "ambient"),
 	}
 	cmdDeps := commands.Deps{Cfg: cfg, Chat: chat, Store: st, Log: log.With("component", "commands"), Tools: b.tools}

@@ -119,9 +119,14 @@ scheduler:
   max_per_room: 10
   timezone: UTC                # cron expressions are evaluated in this zone
 
+# Optional privacy filter: every text kith sends to the model is redacted
+# first, and placeholders in the model's output are restored before they are
+# shown or passed to tools. Fails closed: if the filter is enabled but
+# unreachable, the model is not called. Protocol: docs/configuration.md#pii.
 pii:
   provider: none               # none | http
   http:
-    url: ""                    # e.g. http://ocultar:8080
+    url: ""                    # e.g. http://ocultar:8080 (bearer token: KITH_PII_TOKEN)
     redact_path: /redact
+    restore_path: ""           # only for filters that keep the token map server-side
     timeout: 5s

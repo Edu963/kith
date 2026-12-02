@@ -103,12 +103,15 @@ func (s *replyStreamer) loop(ctx context.Context) {
 // "typing" marker is not added.
 func (s *replyStreamer) flush(ctx context.Context, final bool) {
 	s.mu.Lock()
-	text := s.transform(strings.TrimSpace(s.text.String()))
 	if !s.dirty && !final {
 		s.mu.Unlock()
 		return
 	}
+	raw := strings.TrimSpace(s.text.String())
 	s.dirty = false
+	s.mu.Unlock()
+	text := s.transform(raw) // may call the PII sidecar: outside the lock
+	s.mu.Lock()
 	display := text
 	if !final && display != "" {
 		display += " …"
