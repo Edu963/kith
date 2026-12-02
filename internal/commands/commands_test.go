@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/Edu963/kith/internal/store"
 	"github.com/Edu963/kith/internal/store/sqlstore"
 	"github.com/Edu963/kith/internal/testutil/fakechat"
+	"github.com/Edu963/kith/internal/tools"
 )
 
 const room = id.RoomID("!r:x")
@@ -177,4 +179,45 @@ func TestHelpAndUnknown(t *testing.T) {
 	h := newH(t)
 	expect(t, h.run("@bob:x", "!agent"), "`!agent memory", "`!agent config", "`!agent link")
 	expect(t, h.run("@bob:x", "!agent frobnicate"), "Unknown command `frobnicate`")
+}
+
+func newHWithTools(t *testing.T) *h {
+	h := newH(t)
+	h.r.Tools = fakeCatalog{}
+	return h
+}
+
+type fakeCatalog struct{}
+
+func (fakeCatalog) Tools() []tools.Tool {
+	return []tools.Tool{
+		{Server: "gh", Name: "search_issues", Class: tools.Read, Description: "Search issues.\nMore."},
+		{Server: "gh", Name: "create_issue", Class: tools.Write},
+	}
+}
+func (fakeCatalog) HasServer(n string) bool { return n == "gh" || n == "down" }
+func (fakeCatalog) Servers() map[string]error {
+	return map[string]error{"gh": nil, "down": errors.New("connection refused")}
+}
+
+func TestToolsCommands(t *testing.T) {
+	h := newHWithTools(t)
+	out := h.run("@bob:x", "!agent tools")
+	expect(t, out, "**down** — ⚠️ unavailable", "▫️ `gh/search_issues` — read — Search issues.", "▫️ `gh/create_issue` — write")
+	if strings.Contains(out, "More.") {
+		t.Fatal("only first description line expected")
+	}
+	expect(t, h.run("@bob:x", "!agent tools enable gh"), "power level 50")
+	expect(t, h.run("@admin:x", "!agent tools enable nope"), "Unknown tool server")
+	expect(t, h.run("@admin:x", "!agent tools enable gh/nope"), "has no tool")
+	expect(t, h.run("@admin:x", "!agent tools enable gh/search_issues"), "enabled")
+	expect(t, h.run("@admin:x", "!agent tools enable gh"), "Write tools (1) will still ask for approval", "≥ 50")
+	expect(t, h.run("@bob:x", "!agent tools"), "✅ `gh/search_issues`", "✅ `gh/create_issue`")
+	expect(t, h.run("@admin:x", "!agent tools disable gh"), "disabled")
+	rc, _ := h.store.GetRoomConfig(context.Background(), string(room))
+	if len(rc.AllowedTools) != 0 {
+		t.Fatalf("disabling a server must remove its tool entries too: %v", rc.AllowedTools)
+	}
+	expect(t, h.run("@admin:x", "!agent tools disable gh"), "isn't enabled")
+	expect(t, newH(t).run("@bob:x", "!agent tools"), "No tool servers")
 }

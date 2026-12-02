@@ -72,6 +72,8 @@ type Deps struct {
 	Chat  matrix.Chat
 	Store store.Store
 	Log   *slog.Logger
+	// Tools is the MCP tool catalog (optional).
+	Tools ToolCatalog
 }
 
 // Router dispatches commands.
@@ -90,6 +92,7 @@ func New(d Deps) *Router {
 	r.registerConfig()
 	r.registerMemory()
 	r.registerLinks()
+	r.registerTools()
 	return r
 }
 

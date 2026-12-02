@@ -14,6 +14,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/Edu963/kith/internal/agent"
+	"github.com/Edu963/kith/internal/approval"
 	"github.com/Edu963/kith/internal/commands"
 	"github.com/Edu963/kith/internal/config"
 	"github.com/Edu963/kith/internal/dbopen"
@@ -23,6 +24,7 @@ import (
 	"github.com/Edu963/kith/internal/observability"
 	"github.com/Edu963/kith/internal/store"
 	"github.com/Edu963/kith/internal/store/sqlstore"
+	"github.com/Edu963/kith/internal/tools"
 )
 
 // Options carries build-time information and test hooks.
@@ -34,22 +36,24 @@ type Options struct {
 
 // Bot is a running kith instance.
 type Bot struct {
-	cfg      *config.Config
-	log      *slog.Logger
-	metrics  *observability.Metrics
-	health   *observability.Health
-	chat     *matrix.Client
-	store    store.Store
-	llm      llm.Client
-	pricer   *llm.Pricer
-	runner   *agent.Runner
-	commands *commands.Router
-	closers  []func() error
+	cfg       *config.Config
+	log       *slog.Logger
+	metrics   *observability.Metrics
+	health    *observability.Health
+	chat      *matrix.Client
+	store     store.Store
+	llm       llm.Client
+	pricer    *llm.Pricer
+	runner    *agent.Runner
+	commands  *commands.Router
+	tools     *tools.Manager
+	approvals *approval.Registry
+	closers   []func() error
 }
 
 // Run starts kith and blocks until ctx is cancelled.
 func Run(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options) error {
-	b, err := New(ctx, cfg, log)
+	b, err := New(ctx, cfg, log, opts)
 	if err != nil {
 		return err
 	}
@@ -61,7 +65,11 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 }
 
 // New builds every component and logs in to Matrix.
-func New(ctx context.Context, cfg *config.Config, log *slog.Logger) (*Bot, error) {
+func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options) (*Bot, error) {
+	version := opts.Version
+	if version == "" {
+		version = "dev"
+	}
 	b := &Bot{cfg: cfg, log: log, metrics: observability.NewMetrics(), health: observability.NewHealth()}
 	ok := false
 	defer func() {
@@ -136,11 +144,18 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger) (*Bot, error
 		LLM: b.llm, Store: st, Model: cfg.Anthropic.CheapModel, Effort: cfg.Anthropic.CheapEffort,
 		MaxItems: cfg.Agent.MemoryMaxItems, Log: log.With("component", "memory"),
 	}
+	b.tools = tools.New(cfg.Tools, version, log.With("component", "tools"))
+	b.closers = append(b.closers, b.tools.Close)
+	if len(cfg.Tools.Servers) > 0 {
+		b.health.Register("tool_servers", func(context.Context) error { return b.tools.Ready() })
+	}
+	b.approvals = approval.New(chat, func(u id.UserID) bool { return cfg.IsAdmin(string(u)) }, log.With("component", "approval"))
 	b.runner = agent.New(agent.Deps{
 		Cfg: cfg, Chat: chat, LLM: b.llm, Store: st, Pricer: b.pricer, Metrics: b.metrics,
 		Log: log.With("component", "agent"), OperatorInstructions: operator, Memory: mem,
+		Tools: b.tools, Approvals: b.approvals,
 	})
-	b.commands = commands.New(commands.Deps{Cfg: cfg, Chat: chat, Store: st, Log: log.With("component", "commands")})
+	b.commands = commands.New(commands.Deps{Cfg: cfg, Chat: chat, Store: st, Log: log.With("component", "commands"), Tools: b.tools})
 	b.health.Register("matrix_sync", chat.Ready)
 	chat.SetHandler(b)
 	ok = true
@@ -178,6 +193,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	g.Go(func() error {
 		return observability.Serve(gctx, b.cfg.HTTP.Listen, observability.Handler(b.health, b.metrics), b.log)
 	})
+	b.tools.Start(gctx)
 	g.Go(func() error { return b.chat.Run(gctx) })
 	err := g.Wait()
 	if errors.Is(err, context.Canceled) {
@@ -232,6 +248,7 @@ func threadRootFor(m *matrix.Message) id.EventID {
 }
 
 // HandleReaction implements matrix.Handler.
-func (b *Bot) HandleReaction(_ context.Context, _ *matrix.Reaction) {
+func (b *Bot) HandleReaction(ctx context.Context, re *matrix.Reaction) {
 	b.metrics.EventsReceived.WithLabelValues("reaction").Inc()
+	b.approvals.HandleReaction(ctx, re)
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 
 	"maunium.net/go/mautrix/id"
 
+	"github.com/Edu963/kith/internal/approval"
 	"github.com/Edu963/kith/internal/checklist"
 	"github.com/Edu963/kith/internal/commands"
 	"github.com/Edu963/kith/internal/config"
@@ -25,7 +27,14 @@ import (
 	"github.com/Edu963/kith/internal/policy"
 	"github.com/Edu963/kith/internal/prompt"
 	"github.com/Edu963/kith/internal/store"
+	"github.com/Edu963/kith/internal/tools"
 )
+
+// ToolProvider lists and runs MCP tools.
+type ToolProvider interface {
+	ForRoom(allow []string) []tools.Tool
+	Call(ctx context.Context, t tools.Tool, input json.RawMessage) (tools.Result, error)
+}
 
 // Trigger kinds.
 const (
@@ -59,6 +68,11 @@ type Deps struct {
 	OperatorInstructions string
 	// Memory updates room memory after successful tasks (optional).
 	Memory *memory.Updater
+	// Tools provides MCP tools (optional).
+	Tools ToolProvider
+	// Approvals asks the room to approve write tools. Without it, write
+	// tools are refused (fail closed).
+	Approvals *approval.Registry
 }
 
 // Runner executes tasks with bounded concurrency.
@@ -96,6 +110,8 @@ type Outcome struct {
 type taskState struct {
 	task    Task
 	taskID  string
+	roomCfg store.RoomConfig
+	tools   map[string]tools.Tool // by model name
 	tracker *checklist.Tracker
 	// restore maps model-space text (possibly PII-redacted) back to real text.
 	restore func(string) string
@@ -145,24 +161,33 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 	defer r.d.Chat.SetTyping(context.WithoutCancel(ctx), t.RoomID, false)
 
 	in := r.gather(ctx, t, roomCfg)
+	var roomTools []tools.Tool
+	if r.d.Tools != nil {
+		roomTools = r.d.Tools.ForRoom(roomCfg.AllowedTools)
+	}
+	in.HasTools = len(roomTools) > 0
 	built := prompt.Build(in)
 	log.Debug("prompt built", "history_included", built.Included, "history_dropped", built.Dropped)
 
 	messages := []llm.Message{llm.UserText(built.User)}
 	reply := newReplyStreamer(ctx, r.d.Chat, t.RoomID, t.ThreadRoot, t.ReplyTo, cfg.Agent.StreamEditInterval, log)
 	st := &taskState{
-		task: t, taskID: out.TaskID,
+		task: t, taskID: out.TaskID, roomCfg: roomCfg, tools: map[string]tools.Tool{},
 		tracker: checklist.New(r.d.Chat, t.RoomID, t.ThreadRoot, log),
 		restore: func(s string) string { return s },
 	}
-	tools := []llm.Tool{checklistToolDef()}
+	llmTools := []llm.Tool{checklistToolDef()}
+	for _, rt := range roomTools {
+		st.tools[rt.ModelName] = rt
+		llmTools = append(llmTools, llm.Tool{Name: rt.ModelName, Description: describeTool(rt), InputSchema: rt.InputSchema})
+	}
 
 	var final string
 	for turn := 0; turn < cfg.Agent.MaxTurns; turn++ {
 		out.Turns++
 		reply.newTurn()
 		resp, err := r.d.LLM.Stream(ctx, llm.Request{
-			Model: model, System: built.System, Messages: messages, Tools: tools,
+			Model: model, System: built.System, Messages: messages, Tools: llmTools,
 			MaxTokens: cfg.Anthropic.MaxTokens, Effort: cfg.Anthropic.Effort, Fallback: true, Purpose: store.PurposeTask,
 		}, reply.onText)
 		if err != nil {
@@ -262,9 +287,11 @@ func (r *Runner) execTool(ctx context.Context, st *taskState, u llm.Block) llm.B
 	switch u.ToolName {
 	case ChecklistTool:
 		return r.runChecklistTool(ctx, st, u)
-	default:
-		return toolError(u, fmt.Sprintf("unknown tool %q", u.ToolName))
 	}
+	if t, ok := st.tools[u.ToolName]; ok {
+		return r.runMCPTool(ctx, st, t, u)
+	}
+	return toolError(u, fmt.Sprintf("unknown tool %q", u.ToolName))
 }
 
 // record stores usage for one model call.

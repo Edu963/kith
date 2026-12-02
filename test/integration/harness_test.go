@@ -202,7 +202,6 @@ func (tc *testClient) say(room id.RoomID, text string) id.EventID {
 	return resp.EventID
 }
 
-//nolint:unused // used by later milestones
 func (tc *testClient) react(room id.RoomID, target id.EventID, key string) {
 	tc.t.Helper()
 	if _, err := tc.cli.SendReaction(context.Background(), room, target, key); err != nil {
