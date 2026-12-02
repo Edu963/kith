@@ -1,5 +1,6 @@
-# Local development stack: a throwaway Synapse homeserver (and optional Postgres).
-#   docker compose -f dev/docker-compose.yml up -d            # Synapse only
+# Local development stack: a throwaway Synapse homeserver, Element Web on
+# http://localhost:8080, and optional Postgres / containerised kith.
+#   docker compose -f dev/docker-compose.yml up -d            # Synapse + Element
 #   docker compose -f dev/docker-compose.yml --profile postgres up -d
 #   docker compose -f dev/docker-compose.yml --profile bot up -d --build   # also run kith in a container
 name: kith-dev
@@ -32,6 +33,13 @@ services:
       interval: 3s
       timeout: 3s
       retries: 40
+
+  element:
+    image: vectorim/element-web:latest
+    volumes:
+      - ./element/config.json:/app/config.json:ro,z
+    ports:
+      - "127.0.0.1:8080:80"
 
   postgres:
     profiles: [postgres]

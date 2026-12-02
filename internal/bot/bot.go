@@ -109,7 +109,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	}
 	b.llm = llm.NewAnthropic(llm.AnthropicOptions{
 		APIKey: cfg.Secrets.AnthropicAPIKey, BaseURL: cfg.Anthropic.BaseURL, MaxRetries: cfg.Anthropic.MaxRetries,
-		RefusalFallback: cfg.Anthropic.RefusalFallback, Log: log.With("component", "llm"),
+		RefusalFallback: cfg.Anthropic.RefusalFallback, RequestTimeout: cfg.Anthropic.RequestTimeout, Log: log.With("component", "llm"),
 	})
 	if cfg.Secrets.AnthropicAPIKey.Empty() {
 		log.Warn("ANTHROPIC_API_KEY is not set; model calls will fail unless the SDK finds other credentials")

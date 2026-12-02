@@ -181,3 +181,15 @@ func TestPricer(t *testing.T) {
 		t.Fatalf("unknown model cost = %d", got)
 	}
 }
+
+func TestRequestTimeoutPerAttempt(t *testing.T) {
+	srv := fakeapi.New()
+	defer srv.Close()
+	srv.Script(fakeapi.Reply{Text: "slow answer that takes a while", ChunkDelay: 100 * time.Millisecond})
+	c := NewAnthropic(AnthropicOptions{APIKey: config.NewSecret("sk-ant-test"), BaseURL: srv.URL, RequestTimeout: 150 * time.Millisecond, BaseBackoff: time.Millisecond})
+	start := time.Now()
+	_, err := c.Stream(context.Background(), Request{Model: "claude-sonnet-5-5", MaxTokens: 10, Messages: []Message{UserText("hi")}}, nil)
+	if err == nil || time.Since(start) > 2*time.Second {
+		t.Fatalf("want timeout error quickly, got %v after %s", err, time.Since(start))
+	}
+}

@@ -39,20 +39,22 @@ MCP servers that an operator configures.
 | `internal/config` | YAML loading, `KITH_*` env overrides, secrets from env or `*_FILE`, validation. Secrets are held as `config.Secret`, which redacts itself when printed or logged. |
 | `internal/store` | `Store` interface plus a `database/sql` implementation with two dialects (SQLite via `modernc.org/sqlite`, no cgo; Postgres via `pgx`). Migrations, room config, memory, usage, audit, schedules, room links. |
 | `internal/matrix` | mautrix client wrapper: login, E2EE (goolm), cross-signing bootstrap and recovery key, sync loop with backoff, send/edit/react helpers, mention and thread detection, per-room history cache. |
-| `internal/llm` | `llm.Client` interface (one streaming call per turn), the Anthropic implementation (beta Messages API with server-side refusal fallback), retry and backoff, usage accounting and pricing. `llm/fake` holds a scripted client for unit tests. `llm/fakeapi` is an HTTP fake of the Messages API used to test the real client. |
+| `internal/llm` | `llm.Client` interface (one streaming call per turn), the Anthropic implementation (beta Messages API with server-side refusal fallback), retry and backoff, usage accounting and pricing. `llm/fakeapi` is an HTTP/SSE fake of the Messages API. Every test, unit or integration, drives the *real* client against it. |
 | `internal/prompt` | Builds the request: stable system prompt (cached), room memory, token-budgeted history wrapped as untrusted data with a per-request nonce, then the request itself. |
 | `internal/agent` | Runs one task: budget check → prompt → model ⇄ tools loop → streaming reply → memory update → audit. |
 | `internal/checklist` | Renders and edits the live status message (☐ ⏳ ✅ ❌). |
 | `internal/memory` | Room memory service and the summarisation call. |
 | `internal/tools` | MCP manager: connects to the configured servers (stdio, streamable HTTP, SSE), lists tools, marks each one `read` or `write`, applies per-room allowlists and dispatches calls. |
-| `internal/approval` | Pending write-tool approvals, resolved by ✅/❌ reactions from members at or above a power level, or cancelled on timeout. |
-| `internal/budget` | Spend accounting and caps. |
-| `internal/audit` | Audit event recording. Content is logged only when `audit.log_content: true`. |
+| `internal/approval` | Pending write-tool approvals: ✅ from a member at or above the approval power level approves, ❌ from any member denies, a timeout cancels. |
+| `internal/budget` | Daily caps (room and global, USD and/or tokens) checked before each task and model call. Audit events go straight to `store.AppendAudit`; bodies only when `audit.log_content: true`. |
+| `internal/policy` | Effective per-room settings (model, approval level, budget): room overrides layered over config. |
 | `internal/commands` | `!agent` command parser and handlers, gated by power level. |
 | `internal/ambient` | Ambient-mode rate limiter and the "would this help?" gate. |
 | `internal/scheduler` | Cron scheduled tasks loaded from the store. |
 | `internal/pii` | `Filter` interface with no-op and HTTP sidecar implementations. Fails closed. |
-| `internal/observability` | Prometheus metrics and the health server. |
+| `internal/observability` | Prometheus metrics, the health server and the slog setup. |
+| `internal/dbopen` | Opens SQLite (modernc, WAL) and Postgres (pgx) connections. |
+| `internal/testutil` | Test doubles: in-memory `fakechat`, an MCP test server, a fake PII sidecar and Synapse shared-secret registration. |
 | `internal/bot` | Wires everything together and routes Matrix events. |
 
 ## Request lifecycle (mention → answer)

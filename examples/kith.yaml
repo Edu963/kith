@@ -58,7 +58,7 @@ anthropic:
   cheap_effort: low
   max_tokens: 16000            # per model turn
   max_retries: 3               # retries 429 / 5xx / connection errors with backoff
-  request_timeout: 5m
+  request_timeout: 5m          # per streamed attempt
   refusal_fallback: true       # server-side fallback model when the model declines
   pricing: {}                  # override USD per million tokens, e.g.
   #  claude-sonnet-5-5: {input_per_mtok: 2, output_per_mtok: 10, cache_read_per_mtok: 0.1, cache_write_per_mtok: 2.5}
@@ -81,7 +81,7 @@ agent:
 permissions:
   admin_power_level: 50        # change room config, tools, budget, ambient, schedules
   memory_power_level: 0        # add/edit/forget memory items
-  approval_power_level: 50     # approve write-tool calls (room override: `!agent config approval_power_level N`)
+  approval_power_level: 50     # approve write-tool calls (room override: `!agent config approval-level N`)
 
 tools:
   approval_timeout: 10m

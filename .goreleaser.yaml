@@ -1,0 +1,29 @@
+# goreleaser v2 config, used only by .github/workflows/release.yml on version tags.
+version: 2
+project_name: kith
+before:
+  hooks:
+    - go mod download
+builds:
+  - id: kith
+    main: ./cmd/kith
+    binary: kith
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    tags: [goolm]
+    ldflags:
+      - -s -w -X main.version={{ .Version }} -X main.commit={{ .Commit }}
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files: [LICENSE, README.md, examples/kith.yaml]
+checksum:
+  name_template: checksums.txt
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^ci:"]
+release:
+  draft: true   # a human reviews and publishes the release

@@ -47,3 +47,47 @@ Status of each milestone. "Tested" lists what is covered by automated tests.
 * Done: `internal/pii`: `Filter` interface; `Noop`; `HTTP` sidecar (redact + optional server-side restore, bearer token, timeout); per-task `Session` with placeholder merging and collision renaming, `Restore`, `RestoreJSON`; `pii.Client` wrapper for one-shot model calls. Agent: redacts the prompt and every tool result; restores streamed and final replies, tool arguments, approval prompts and checklist titles; fails closed before the first model call and mid-task. Memory and ambient calls go through the wrapper. `pii.http.restore_path` config. Metric `kith_pii_filter_errors_total`. Fake sidecar in `internal/testutil/piisidecar`. ADR 0016.
 * Tested (unit): noop, redact/merge/restore, numbering collisions across calls, overlapping placeholder names, JSON restore, bearer token, fail closed without leaking text (503 and unreachable), server-side restore, wrapper redaction/restore/fail closed; agent: model never sees "Alice Martin" or the e-mail while chat shows them (no placeholder in any streamed edit), tool args restored and tool output redacted, sidecar down → no model call + notice + audit, sidecar dying mid-task stops before tool output is sent.
 * Tested (integration): in an encrypted room, no request to the model API contains the name or e-mail, and the reply in the thread shows the real values; with the sidecar unreachable, the user gets the notice and the model API gets zero requests.
+
+## M9: docs, release, handoff ✅
+* Done: `README.md` (features, 5-minute quick start, production setup, command table), `docs/configuration.md` (every setting, secrets, MCP, the PII sidecar protocol, health/metrics), `docs/security.md` (assets, trust boundaries, threats and mitigations: prompt injection, tool misuse, escalation, data exposure, key handling, E2EE verification, abuse/cost; operator checklist), `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1). `docs/architecture.md` now matches the real packages. Element Web added to the dev compose (`:8080`) so the quick start needs no external client. `.github/workflows/release.yml` (tag-triggered only: tests, goreleaser binaries as a **draft** release, multi-arch GHCR image) and `.goreleaser.yaml`. `anthropic.request_timeout` now applies per streamed attempt (it was configured but unused; found while documenting).
+* Verified locally: `make run` against the dev Synapse (login, cross-signing bootstrap, `/readyz` ready, `kith healthcheck` exit 0); Element Web serves its config; `make image` builds (34 MB); race tests clean; Postgres store tests green.
+* Not verified: `goreleaser check` (the local sandbox blocked downloading goreleaser; the config follows the v2 schema and runs only on tags); the release and CI workflows have not run on GitHub (no remote configured).
+
+---
+
+# Handoff
+
+## What works
+Everything in the spec, M0 to M9. No milestone is blocked.
+
+| Area | State |
+|---|---|
+| Matrix | Mentions, DMs, thread replies, edits, reactions; E2EE (pure-Go goolm) with cross-signing bootstrap and recovery key; restart-safe; invite policy; reconnect with backoff; 429 handling |
+| Claude | Official Go SDK v2 (beta Messages API), streaming, kith-level retries with backoff and `Retry-After`, server-side refusal fallback, prompt caching, per-room model, user-facing failure messages |
+| Prompting | Stable cached system prompt; memory and history token-budgeted and wrapped in nonce-tagged untrusted blocks |
+| UX | Live checklist (☐ ⏳ ✅ ❌), throttled streaming edits, notices for commands |
+| Memory | Cheap-model updates (structured output), human-editable, wipe, one-way admin links, no cross-room leakage |
+| Tools | MCP stdio / streamable HTTP / SSE, read/write classification (write by default), per-room allowlist, ✅ approval with power level, ❌ by anyone, timeout |
+| Money | Daily room and global caps (USD/tokens), `usage`, `budget` with a raise-needs-global-admin rule |
+| Audit | Append-only (DB triggers), every action, content opt-in |
+| Ambient / schedules | Off by default, cheap gate + hourly cap + cooldown; cron with timezone, min interval, fake-clock tests |
+| PII | Noop + HTTP sidecar, consistent placeholders, restore on output and tool args, fail closed |
+| Ops | Static binary, distroless image, SQLite/Postgres, slog, Prometheus, `/healthz` `/readyz`, CI (lint, unit + race + Postgres, integration on Synapse, multi-arch image), tag-only release workflow |
+
+Tests: 14 end-to-end integration tests against a real Synapse with real encrypted clients (fake Claude API); unit tests in every package; store contract on SQLite and Postgres; `golangci-lint` clean.
+
+## Run it in 5 minutes
+```sh
+make dev-up && make dev-users          # Synapse :8008, Element :8080, users alice/bob/kith
+export ANTHROPIC_API_KEY=sk-ant-...     # real key
+make run                                # kith with dev/kith.dev.yaml
+# open http://localhost:8080, log in as alice / alice-dev-password,
+# create a room, invite @kith:localhost, send "@kith hello" and "!agent help".
+```
+
+## Top 5 next steps
+1. **Smoke-test against the real Claude API.** Every test uses the fake Messages API, so no request in this repo has hit the live API. With a real key, run one conversation per feature (tool use, structured output for memory and the ambient gate, the refusal-fallback beta header, effort) and check the built-in pricing table against current prices.
+2. **Push to GitHub and let CI run.** Then enable private vulnerability reporting (SECURITY.md relies on it) and, when happy, have a human cut `v0.1.0` (the release workflow publishes a *draft* release and the GHCR image).
+3. **Run the whole bot on Postgres end to end.** The store is contract-tested on Postgres, but the integration suite runs the bot on SQLite. Also consider putting the mautrix crypto tables in their own Postgres schema.
+4. **Durable history and long threads.** The history cache is in memory and backfilled once per room. Persisting it (or summarising long threads) would give better context after restarts.
+5. **Approval and verification UX.** Per-tool auto-approve rules and "approve for the rest of this task" for trusted read-modify tools; interactive SAS verification of the bot device from Element, beyond recovery-key self-verification.

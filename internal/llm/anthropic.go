@@ -26,8 +26,10 @@ type AnthropicOptions struct {
 	RefusalFallback bool
 	// BaseBackoff is the first retry delay (default 1s; tests use less).
 	BaseBackoff time.Duration
-	HTTPClient  *http.Client
-	Log         *slog.Logger
+	// RequestTimeout bounds one streamed attempt (0 = no limit).
+	RequestTimeout time.Duration
+	HTTPClient     *http.Client
+	Log            *slog.Logger
 }
 
 // Anthropic implements Client with the official Go SDK (beta Messages API).
@@ -112,6 +114,11 @@ func (a *Anthropic) backoff(attempt int, err error) time.Duration {
 }
 
 func (a *Anthropic) streamOnce(ctx context.Context, params anthropic.BetaMessageNewParams, onText func(string)) (*Response, error) {
+	if a.opts.RequestTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, a.opts.RequestTimeout)
+		defer cancel()
+	}
 	stream := a.client.Beta.Messages.NewStreaming(ctx, params)
 	defer stream.Close()
 	var msg anthropic.BetaMessage
