@@ -17,6 +17,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/Edu963/kith/internal/approval"
+	"github.com/Edu963/kith/internal/budget"
 	"github.com/Edu963/kith/internal/checklist"
 	"github.com/Edu963/kith/internal/commands"
 	"github.com/Edu963/kith/internal/config"
@@ -73,6 +74,8 @@ type Deps struct {
 	// Approvals asks the room to approve write tools. Without it, write
 	// tools are refused (fail closed).
 	Approvals *approval.Registry
+	// Budget enforces spend caps (optional).
+	Budget *budget.Guard
 }
 
 // Runner executes tasks with bounded concurrency.
@@ -157,6 +160,17 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 	}
 	model := policy.Model(cfg, roomCfg)
 
+	if msg, refused := r.checkBudget(ctx, t, roomCfg, out.TaskID); refused {
+		out.Outcome = "budget"
+		out.Text = msg
+		evt, err := r.d.Chat.Send(ctx, t.RoomID, matrix.Outgoing{Markdown: msg, Notice: true, ThreadRoot: t.ThreadRoot, ReplyTo: t.ReplyTo})
+		if err != nil {
+			log.Warn("send budget refusal", "err", err)
+		}
+		out.Reply = evt
+		return out
+	}
+
 	r.d.Chat.SetTyping(ctx, t.RoomID, true)
 	defer r.d.Chat.SetTyping(context.WithoutCancel(ctx), t.RoomID, false)
 
@@ -184,6 +198,13 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 
 	var final string
 	for turn := 0; turn < cfg.Agent.MaxTurns; turn++ {
+		if turn > 0 {
+			if msg, refused := r.checkBudget(ctx, t, roomCfg, out.TaskID); refused {
+				out.Outcome = "budget"
+				final = msg
+				break
+			}
+		}
 		out.Turns++
 		reply.newTurn()
 		resp, err := r.d.LLM.Stream(ctx, llm.Request{
@@ -238,9 +259,32 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 	out.Reply = reply.finish(context.WithoutCancel(ctx), final)
 	r.auditTask(ctx, t, model, &out)
 	if out.Outcome == "ok" && cfg.Agent.MemoryUpdateEnabled && r.d.Memory != nil {
-		r.updateMemory(ctx, t, in, &out)
+		if r.d.Budget == nil || r.d.Budget.Check(ctx, string(t.RoomID), roomCfg) == nil {
+			r.updateMemory(ctx, t, in, &out)
+		}
 	}
 	return out
+}
+
+// checkBudget returns a refusal message when a cap is reached. Errors
+// reading usage fail closed.
+func (r *Runner) checkBudget(ctx context.Context, t Task, rc store.RoomConfig, taskID string) (string, bool) {
+	if r.d.Budget == nil {
+		return "", false
+	}
+	err := r.d.Budget.Check(ctx, string(t.RoomID), rc)
+	if err == nil {
+		return "", false
+	}
+	var ex *budget.ExceededError
+	if !errors.As(err, &ex) {
+		r.d.Log.Error("budget check failed; refusing task", "room_id", t.RoomID, "err", err)
+		return "⚠️ Sorry, I couldn't check this room's budget, so I'm not running the request. Please try again later.", true
+	}
+	r.d.Metrics.BudgetRefusals.WithLabelValues(ex.Scope).Inc()
+	r.audit(ctx, store.AuditEvent{RoomID: string(t.RoomID), Actor: string(t.Requester), Action: "budget.refused", Target: taskID,
+		Details: map[string]any{"scope": ex.Scope, "used_microusd": ex.Used.CostMicros, "used_tokens": ex.Used.Tokens, "trigger": t.Trigger}})
+	return ex.Message(time.Now(), r.d.Cfg.Matrix.CommandPrefix), true
 }
 
 // updateMemory runs the post-task memory update and accounts for its cost.

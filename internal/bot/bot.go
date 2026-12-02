@@ -15,6 +15,7 @@ import (
 
 	"github.com/Edu963/kith/internal/agent"
 	"github.com/Edu963/kith/internal/approval"
+	"github.com/Edu963/kith/internal/budget"
 	"github.com/Edu963/kith/internal/commands"
 	"github.com/Edu963/kith/internal/config"
 	"github.com/Edu963/kith/internal/dbopen"
@@ -153,7 +154,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	b.runner = agent.New(agent.Deps{
 		Cfg: cfg, Chat: chat, LLM: b.llm, Store: st, Pricer: b.pricer, Metrics: b.metrics,
 		Log: log.With("component", "agent"), OperatorInstructions: operator, Memory: mem,
-		Tools: b.tools, Approvals: b.approvals,
+		Tools: b.tools, Approvals: b.approvals, Budget: &budget.Guard{Cfg: cfg, Store: st},
 	})
 	b.commands = commands.New(commands.Deps{Cfg: cfg, Chat: chat, Store: st, Log: log.With("component", "commands"), Tools: b.tools})
 	b.health.Register("matrix_sync", chat.Ready)

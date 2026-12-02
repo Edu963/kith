@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Edu963/kith/internal/budget"
 	"github.com/Edu963/kith/internal/policy"
 )
 
@@ -114,7 +115,7 @@ func (r *Router) showConfig(ctx context.Context, req *Request) (string, error) {
 		fmt.Fprintf(&b, "- Tools: `%s`\n", strings.Join(rc.AllowedTools, "`, `"))
 	}
 	lim := policy.RoomLimit(r.Cfg, rc)
-	fmt.Fprintf(&b, "- Daily budget: %s\n", FormatLimit(lim.DailyUSD, lim.DailyTokens))
+	fmt.Fprintf(&b, "- Daily budget: %s (UTC days)\n", budget.FormatLimit(lim))
 	if links, err := r.Store.ListLinks(ctx, string(req.Msg.RoomID)); err == nil && len(links) > 0 {
 		var ids []string
 		for _, l := range links {
@@ -133,31 +134,4 @@ func defaultMark(isDefault bool) string {
 		return " _(default)_"
 	}
 	return ""
-}
-
-// FormatLimit renders a daily limit.
-func FormatLimit(usd float64, tokens int64) string {
-	var parts []string
-	if usd > 0 {
-		parts = append(parts, fmt.Sprintf("$%.2f", usd))
-	}
-	if tokens > 0 {
-		parts = append(parts, fmt.Sprintf("%s tokens", FormatTokens(tokens)))
-	}
-	if len(parts) == 0 {
-		return "unlimited"
-	}
-	return strings.Join(parts, " and ") + " per day (UTC)"
-}
-
-// FormatTokens renders 1234567 as 1.23M.
-func FormatTokens(n int64) string {
-	switch {
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.2fM", float64(n)/1e6)
-	case n >= 10_000:
-		return fmt.Sprintf("%.1fk", float64(n)/1e3)
-	default:
-		return strconv.FormatInt(n, 10)
-	}
 }

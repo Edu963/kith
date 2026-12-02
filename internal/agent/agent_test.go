@@ -9,6 +9,7 @@ import (
 
 	"maunium.net/go/mautrix/id"
 
+	"github.com/Edu963/kith/internal/budget"
 	"github.com/Edu963/kith/internal/config"
 	"github.com/Edu963/kith/internal/llm"
 	"github.com/Edu963/kith/internal/llm/fakeapi"
@@ -277,5 +278,43 @@ func TestAuditLogContentOptIn(t *testing.T) {
 	audit, _ := h.store.ListAudit(context.Background(), string(room), 10)
 	if len(audit) == 0 || audit[0].Details["request"] != "hello audit" || audit[0].Details["answer"] == nil {
 		t.Fatalf("content not logged with log_content: %+v", audit)
+	}
+}
+
+func TestBudgetRefusesBeforeModelCall(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) { c.Budget.RoomDefault = config.Limit{DailyUSD: 0.01} })
+	h.runner.d.Budget = &budget.Guard{Cfg: h.cfg, Store: h.store}
+	_ = h.store.RecordUsage(context.Background(), store.UsageRecord{RoomID: string(room), Model: "m", Purpose: "task", CostMicros: 20_000})
+	out := h.runner.Run(context.Background(), h.task("hi"))
+	if out.Outcome != "budget" || len(h.api.Requests()) != 0 {
+		t.Fatalf("outcome=%s requests=%d", out.Outcome, len(h.api.Requests()))
+	}
+	msgs := h.chat.Messages(room)
+	if len(msgs) != 1 || !strings.Contains(msgs[0].Body, "this room's daily budget") || msgs[0].Out.ThreadRoot != "$trigger" {
+		t.Fatalf("refusal: %+v", msgs)
+	}
+	audit, _ := h.store.ListAudit(context.Background(), string(room), 5)
+	if len(audit) == 0 || audit[0].Action != "budget.refused" {
+		t.Fatalf("audit: %+v", audit)
+	}
+}
+
+func TestBudgetStopsMidTask(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) { c.Budget.RoomDefault = config.Limit{DailyTokens: 1500} })
+	h.runner.d.Budget = &budget.Guard{Cfg: h.cfg, Store: h.store}
+	steps := map[string]any{"steps": []map[string]any{{"title": "a", "status": "in_progress"}}}
+	h.api.SetHandler(func(fakeapi.Request) fakeapi.Reply {
+		return fakeapi.Reply{InputToks: 1000, OutputToks: 10, ToolUses: []fakeapi.ToolUse{{Name: ChecklistTool, Input: steps}}}
+	})
+	out := h.runner.Run(context.Background(), h.task("long task"))
+	if out.Outcome != "budget" || len(h.api.Requests()) != 2 {
+		t.Fatalf("outcome=%s calls=%d", out.Outcome, len(h.api.Requests()))
+	}
+	msgs := h.chat.Messages(room)
+	if last := msgs[len(msgs)-1].Body; !strings.Contains(last, "daily budget") {
+		t.Fatalf("final = %q", last)
+	}
+	if !strings.Contains(msgs[0].Body, "**Stopped**") {
+		t.Fatalf("checklist = %q", msgs[0].Body)
 	}
 }

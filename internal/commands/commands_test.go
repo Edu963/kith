@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"maunium.net/go/mautrix/id"
 
@@ -220,4 +221,50 @@ func TestToolsCommands(t *testing.T) {
 	}
 	expect(t, h.run("@admin:x", "!agent tools disable gh"), "isn't enabled")
 	expect(t, newH(t).run("@bob:x", "!agent tools"), "No tool servers")
+}
+
+func TestUsageAndBudget(t *testing.T) {
+	h := newH(t)
+	ctx := context.Background()
+	now := time.Now()
+	_ = h.store.RecordUsage(ctx, store.UsageRecord{RoomID: string(room), Model: "claude-sonnet-5-5", Purpose: "task", InputTokens: 20000, OutputTokens: 500, CostMicros: 1_250_000, At: now})
+	_ = h.store.RecordUsage(ctx, store.UsageRecord{RoomID: string(room), Model: "claude-haiku-5-5", Purpose: "memory", InputTokens: 1000, CostMicros: 10_000, At: now})
+	_ = h.store.RecordUsage(ctx, store.UsageRecord{RoomID: string(room), Model: "claude-sonnet-5-5", Purpose: "task", InputTokens: 5000, CostMicros: 500_000, At: now.AddDate(0, 0, -3)})
+	_ = h.store.RecordUsage(ctx, store.UsageRecord{RoomID: "!other:x", Model: "m", Purpose: "task", InputTokens: 1, CostMicros: 3_000_000, At: now})
+
+	out := h.run("@bob:x", "!agent usage")
+	expect(t, out, "2 model calls · 21.5k tokens · $1.26", "memory $0.01, task $1.25", "claude-haiku-5-5 $0.01", "$5.00 per day — 25% used", "Last 7 days:** 3 calls", "$1.76")
+	if strings.Contains(out, "All rooms") {
+		t.Fatal("global usage is for global admins only")
+	}
+	expect(t, h.run("@root:x", "!agent usage"), "All rooms today:** ", "$4.26", "global budget: $50.00 per day")
+
+	expect(t, h.run("@bob:x", "!agent budget"), "this room:** $5.00 per day _(default)_", "Global (all rooms):** $50.00")
+	expect(t, h.run("@bob:x", "!agent budget set usd 1"), "power level 50")
+	expect(t, h.run("@admin:x", "!agent budget set usd 2.5"), "now $2.50 per day")
+	expect(t, h.run("@admin:x", "!agent budget set usd 20"), "Only kith administrators")
+	expect(t, h.run("@admin:x", "!agent budget set usd unlimited"), "Only kith administrators")
+	expect(t, h.run("@root:x", "!agent budget set usd 20"), "now $20.00 per day")
+	expect(t, h.run("@admin:x", "!agent budget set tokens 200k"), "$20.00 and 200.0k tokens per day")
+	expect(t, h.run("@admin:x", "!agent budget set tokens lots"), "token count")
+	expect(t, h.run("@admin:x", "!agent budget set usd default"), "now $5.00 and 200.0k tokens per day")
+	rc, _ := h.store.GetRoomConfig(ctx, string(room))
+	if rc.DailyUSD != nil || rc.DailyTokens == nil || *rc.DailyTokens != 200_000 {
+		t.Fatalf("stored: %+v", rc)
+	}
+	expect(t, h.run("@admin:x", "!agent budget bogus"), "Usage:")
+}
+
+func TestAuditCommand(t *testing.T) {
+	h := newH(t)
+	expect(t, h.run("@admin:x", "!agent audit"), "No audit events")
+	h.run("@bob:x", "!agent memory add fact hello")
+	_ = h.store.AppendAudit(context.Background(), store.AuditEvent{RoomID: string(room), Actor: "@alice:x", Action: "task.mention", Target: "t_1", Tokens: 1200, CostMicros: 3000, Details: map[string]any{"outcome": "ok", "request": "secret text"}})
+	expect(t, h.run("@bob:x", "!agent audit"), "power level 50")
+	out := h.run("@admin:x", "!agent audit 5")
+	expect(t, out, "**task.mention** by @alice:x → `t_1` · 1200 tokens · $0.0030 · outcome=ok", "**memory.add** by @bob:x")
+	if strings.Contains(out, "secret text") {
+		t.Fatal("content must not be echoed into chat")
+	}
+	expect(t, h.run("@admin:x", "!agent audit 1000"), "Usage")
 }

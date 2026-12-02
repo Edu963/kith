@@ -93,6 +93,8 @@ func New(d Deps) *Router {
 	r.registerMemory()
 	r.registerLinks()
 	r.registerTools()
+	r.registerBudget()
+	r.registerAudit()
 	return r
 }
 
