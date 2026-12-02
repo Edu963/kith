@@ -1,0 +1,42 @@
+version: "2"
+run:
+  build-tags: [goolm]
+  timeout: 5m
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - noctx
+    - revive
+    - unconvert
+    - unparam
+    - copyloopvar
+    - sqlclosecheck
+    - rowserrcheck
+  settings:
+    revive:
+      rules:
+        - name: exported
+          disabled: true
+        - name: package-comments
+        - name: var-naming
+          disabled: true
+    gosec:
+      excludes:
+        - G104 # covered by errcheck
+        - G115 # integer conversions are bounded by construction
+  exclusions:
+    presets: [comments, std-error-handling, common-false-positives]
+    rules:
+      - path: _test\.go
+        linters: [gosec, noctx, bodyclose, unparam, errcheck]
+      - path: test/integration/
+        linters: [gosec, noctx]
+formatters:
+  enable: [gofmt, goimports]
+  settings:
+    goimports:
+      local-prefixes: [github.com/Edu963/kith]

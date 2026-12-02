@@ -1,0 +1,15 @@
+# Development config, used with dev/docker-compose.yml (see README "Quick start").
+log: {level: debug, format: text}
+data_dir: ./data
+admins: ["@alice:localhost"]
+http: {listen: "127.0.0.1:9090"}
+matrix:
+  homeserver: http://localhost:8008
+  user_id: "@kith:localhost"
+  invite_policy: same_server
+  e2ee:
+    enabled: true
+    bootstrap_cross_signing: true
+budget:
+  global: {daily_usd: 5}
+  room_default: {daily_usd: 1}

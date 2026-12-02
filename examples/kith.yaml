@@ -1,0 +1,124 @@
+# kith configuration: a fully annotated example.
+#
+# Every scalar setting can be overridden with an environment variable:
+# KITH_ + the YAML path upper-cased and joined with "_", for example
+# KITH_MATRIX_HOMESERVER or KITH_BUDGET_GLOBAL_DAILY_USD. Run `kith config env`
+# to list them all.
+#
+# Secrets are NEVER read from this file. Set them in the environment, or put
+# them in files and point NAME_FILE at the file:
+#   KITH_MATRIX_PASSWORD   or KITH_MATRIX_ACCESS_TOKEN   bot account credentials
+#   KITH_PICKLE_KEY        encrypts the bot's E2EE keys at rest (required with E2EE)
+#   KITH_RECOVERY_KEY      optional: recovery key from a previous bootstrap
+#   ANTHROPIC_API_KEY      Claude API key
+#   KITH_POSTGRES_DSN      when storage.driver is postgres
+#   KITH_PII_TOKEN         optional bearer token for the PII sidecar
+
+log:
+  level: info          # debug | info | warn | error
+  format: json         # json | text
+
+data_dir: ./data       # SQLite files and the generated recovery key live here
+
+# Global admins can do anything, including linking rooms' memory.
+admins:
+  - "@alice:example.org"
+
+http:
+  listen: ":9090"      # /healthz, /readyz, /metrics
+
+matrix:
+  homeserver: https://matrix.example.org
+  user_id: "@kith:example.org"
+  device_name: kith
+  display_name: kith
+  invite_policy: same_server   # same_server | any | list
+  allowed_inviters: []         # used when invite_policy is list
+  command_prefix: "!agent"
+  e2ee:
+    enabled: true
+    # On first start, create cross-signing keys and store them in secret
+    # storage. The recovery key is written to recovery_key_file (mode 0600),
+    # never to the logs. Move it to your secret store and set KITH_RECOVERY_KEY.
+    bootstrap_cross_signing: true
+    recovery_key_file: ""      # default: <data_dir>/recovery-key.txt
+    # Which user devices receive room keys from the bot:
+    # unverified | cross_signed_tofu | cross_signed_verified
+    share_keys_min_trust: unverified
+
+storage:
+  driver: sqlite               # sqlite | postgres (DSN from KITH_POSTGRES_DSN)
+  sqlite_path: ""              # default: <data_dir>/kith.db
+
+anthropic:
+  base_url: ""                 # leave empty for https://api.anthropic.com
+  model: claude-sonnet-5-5     # default model; override per room with `!agent config model …`
+  cheap_model: claude-haiku-5-5  # memory summaries and the ambient-mode gate
+  effort: medium               # low | medium | high | xhigh | max
+  cheap_effort: low
+  max_tokens: 16000            # per model turn
+  max_retries: 3               # retries 429 / 5xx / connection errors with backoff
+  request_timeout: 5m
+  refusal_fallback: true       # server-side fallback model when the model declines
+  pricing: {}                  # override USD per million tokens, e.g.
+  #  claude-sonnet-5-5: {input_per_mtok: 2, output_per_mtok: 10, cache_read_per_mtok: 0.1, cache_write_per_mtok: 2.5}
+
+agent:
+  name: kith
+  system_prompt_file: ""       # optional extra operator instructions appended to the system prompt
+  max_turns: 12                # model ⇄ tool round trips per task
+  history_token_budget: 12000  # recent room/thread history included per request
+  history_max_messages: 60
+  memory_token_budget: 3000
+  stream_edit_interval: 1500ms # how often the streaming reply is edited
+  task_timeout: 20m
+  max_concurrent_tasks: 8
+  memory_update_enabled: true
+
+permissions:
+  admin_power_level: 50        # change room config, tools, budget, ambient, schedules
+  memory_power_level: 0        # add/edit/forget memory items
+  approval_power_level: 50     # approve write-tool calls (room override: `!agent config approval_power_level N`)
+
+tools:
+  approval_timeout: 10m
+  call_timeout: 60s
+  max_result_chars: 20000
+  servers: []
+  # - name: github
+  #   transport: stdio                     # stdio | http | sse
+  #   command: ["github-mcp-server", "stdio"]
+  #   env: ["GITHUB_PERSONAL_ACCESS_TOKEN"] # names passed through from kith's environment
+  #   default_class: write                 # tools are write unless listed or annotated read-only
+  #   classes:
+  #     get_issue: read
+  #     search_issues: read
+  #     create_issue: write
+  # - name: docs
+  #   transport: http
+  #   url: https://mcp.example.org/mcp
+  #   headers_from_env: {Authorization: DOCS_MCP_AUTH_HEADER}
+
+budget:
+  global:       {daily_usd: 50, daily_tokens: 0}   # 0 = unlimited
+  room_default: {daily_usd: 5,  daily_tokens: 0}
+
+audit:
+  log_content: false           # true also records prompts and replies in the audit log
+
+ambient:
+  max_per_hour: 3              # unprompted replies per room per hour
+  min_message_chars: 20
+  context_messages: 15
+
+scheduler:
+  enabled: true
+  max_per_room: 10
+  timezone: UTC                # cron expressions are evaluated in this zone
+
+pii:
+  provider: none               # none | http
+  http:
+    url: ""                    # e.g. http://ocultar:8080
+    redact_path: /redact
+    timeout: 5s

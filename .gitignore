@@ -1,0 +1,10 @@
+/data/
+/dev/data/
+/dist/
+/bin/
+*.db
+*.db-*
+recovery-key.txt
+.env
+coverage.out
+/kith

@@ -1,0 +1,50 @@
+# Development-only Synapse config for kith. NOT for production.
+server_name: "localhost"
+pid_file: /data/homeserver.pid
+public_baseurl: "http://localhost:8008/"
+listeners:
+  - port: 8008
+    tls: false
+    type: http
+    x_forwarded: true
+    bind_addresses: ["0.0.0.0"]
+    resources:
+      - names: [client, federation]
+        compress: false
+database:
+  name: sqlite3
+  args:
+    database: /data/homeserver.db
+log_config: "/config/log.config"
+media_store_path: /data/media_store
+signing_key_path: "/data/signing.key"
+trusted_key_servers: []
+suppress_key_server_warning: true
+report_stats: false
+federation_domain_whitelist: []
+# Lets tests and `make dev-users` create accounts through the admin API.
+registration_shared_secret: "kith-dev-shared-secret"
+enable_registration: false
+macaroon_secret_key: "kith-dev-macaroon-secret"
+form_secret: "kith-dev-form-secret"
+# Relaxed limits so integration tests aren't throttled.
+rc_message: {per_second: 1000, burst_count: 1000}
+rc_login:
+  address: {per_second: 1000, burst_count: 1000}
+  account: {per_second: 1000, burst_count: 1000}
+  failed_attempts: {per_second: 1000, burst_count: 1000}
+rc_registration: {per_second: 1000, burst_count: 1000}
+rc_joins:
+  local: {per_second: 1000, burst_count: 1000}
+  remote: {per_second: 1000, burst_count: 1000}
+rc_invites:
+  per_room: {per_second: 1000, burst_count: 1000}
+  per_user: {per_second: 1000, burst_count: 1000}
+  per_issuer: {per_second: 1000, burst_count: 1000}
+rc_key_requests: {per_second: 1000, burst_count: 1000}
+rc_3pid_validation: {per_second: 1000, burst_count: 1000}
+rc_admin_redaction: {per_second: 1000, burst_count: 1000}
+rc_room_creation: {per_second: 1000, burst_count: 1000}
+rc_delayed_event_mgmt: {per_second: 1000, burst_count: 1000}
+experimental_features:
+  msc3266_enabled: true

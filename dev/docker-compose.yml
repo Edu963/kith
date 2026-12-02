@@ -1,0 +1,73 @@
+# Local development stack: a throwaway Synapse homeserver (and optional Postgres).
+#   docker compose -f dev/docker-compose.yml up -d            # Synapse only
+#   docker compose -f dev/docker-compose.yml --profile postgres up -d
+#   docker compose -f dev/docker-compose.yml --profile bot up -d --build   # also run kith in a container
+name: kith-dev
+services:
+  # Named volumes start out root-owned; Synapse runs as 991.
+  synapse-init:
+    image: alpine:latest
+    command: ["chown", "-R", "991:991", "/data"]
+    volumes:
+      - synapse-data:/data
+
+  synapse:
+    image: matrixdotorg/synapse:latest
+    depends_on:
+      synapse-init:
+        condition: service_completed_successfully
+    environment:
+      SYNAPSE_CONFIG_DIR: /config
+      SYNAPSE_CONFIG_PATH: /config/homeserver.yaml
+      SYNAPSE_DATA_DIR: /data
+      UID: "991"
+      GID: "991"
+    volumes:
+      - ./synapse:/config:ro,z
+      - synapse-data:/data
+    ports:
+      - "127.0.0.1:8008:8008"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8008/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  postgres:
+    profiles: [postgres]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: kith
+      POSTGRES_PASSWORD: kith-dev-only
+      POSTGRES_DB: kith
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kith"]
+      interval: 2s
+      retries: 30
+
+  kith:
+    profiles: [bot]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    depends_on:
+      synapse:
+        condition: service_healthy
+    environment:
+      KITH_MATRIX_HOMESERVER: http://synapse:8008
+      KITH_HTTP_LISTEN: ":9090"
+      KITH_DATA_DIR: /data
+      KITH_MATRIX_PASSWORD: kith-dev-password
+      KITH_PICKLE_KEY: kith-dev-pickle-key
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - ./kith.dev.yaml:/etc/kith/kith.yaml:ro,z
+      - kith-data:/data
+    ports:
+      - "127.0.0.1:9090:9090"
+
+volumes:
+  synapse-data:
+  kith-data:
