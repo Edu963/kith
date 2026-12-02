@@ -285,14 +285,15 @@ func load(path string, lookup func(string) (string, bool)) (*Config, error) {
 		return nil, err
 	}
 	cfg.Secrets = secrets
-	cfg.fillDerived()
+	cfg.ApplyDerivedDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
 }
 
-func (c *Config) fillDerived() {
+// ApplyDerivedDefaults fills settings that default from other settings (paths under data_dir).
+func (c *Config) ApplyDerivedDefaults() {
 	if c.Storage.SQLitePath == "" {
 		c.Storage.SQLitePath = filepath.Join(c.DataDir, "kith.db")
 	}

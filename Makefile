@@ -27,7 +27,7 @@ cover:
 	$(GO) test -tags $(TAGS) -coverprofile=coverage.out ./... && $(GO) tool cover -func=coverage.out | tail -1
 
 lint:
-	$(GOLANGCI_LINT) run --build-tags $(TAGS) ./...
+	$(GOLANGCI_LINT) run ./...
 
 dev-up:
 	$(COMPOSE) up -d --wait synapse

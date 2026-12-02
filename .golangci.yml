@@ -1,6 +1,6 @@
 version: "2"
 run:
-  build-tags: [goolm]
+  build-tags: [goolm, integration]
   timeout: 5m
 linters:
   default: standard
