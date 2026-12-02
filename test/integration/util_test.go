@@ -65,3 +65,18 @@ func (tc *testClient) waitReply(room id.RoomID, bot id.UserID, root id.EventID, 
 		time.Sleep(200 * time.Millisecond)
 	}
 }
+
+func countEdits(tc *testClient, target id.EventID) int {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	n := 0
+	for _, evt := range tc.events {
+		if evt.Type != event.EventMessage {
+			continue
+		}
+		if c := evt.Content.AsMessage(); c.RelatesTo != nil && c.RelatesTo.Type == event.RelReplace && c.RelatesTo.EventID == target {
+			n++
+		}
+	}
+	return n
+}

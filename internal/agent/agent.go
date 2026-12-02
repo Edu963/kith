@@ -15,6 +15,7 @@ import (
 
 	"maunium.net/go/mautrix/id"
 
+	"github.com/Edu963/kith/internal/checklist"
 	"github.com/Edu963/kith/internal/config"
 	"github.com/Edu963/kith/internal/llm"
 	"github.com/Edu963/kith/internal/matrix"
@@ -86,6 +87,15 @@ type Outcome struct {
 	Outcome string // ok, error, refused, budget
 }
 
+// taskState is per-task mutable state shared by the loop and tool handlers.
+type taskState struct {
+	task    Task
+	taskID  string
+	tracker *checklist.Tracker
+	// restore maps model-space text (possibly PII-redacted) back to real text.
+	restore func(string) string
+}
+
 func newTaskID() string {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
@@ -138,13 +148,19 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 
 	messages := []llm.Message{llm.UserText(built.User)}
 	reply := newReplyStreamer(ctx, r.d.Chat, t.RoomID, t.ThreadRoot, t.ReplyTo, cfg.Agent.StreamEditInterval, log)
+	st := &taskState{
+		task: t, taskID: out.TaskID,
+		tracker: checklist.New(r.d.Chat, t.RoomID, t.ThreadRoot, log),
+		restore: func(s string) string { return s },
+	}
+	tools := []llm.Tool{checklistToolDef()}
 
 	var final string
 	for turn := 0; turn < cfg.Agent.MaxTurns; turn++ {
 		out.Turns++
 		reply.newTurn()
 		resp, err := r.d.LLM.Stream(ctx, llm.Request{
-			Model: model, System: built.System, Messages: messages,
+			Model: model, System: built.System, Messages: messages, Tools: tools,
 			MaxTokens: cfg.Anthropic.MaxTokens, Effort: cfg.Anthropic.Effort, Fallback: true, Purpose: store.PurposeTask,
 		}, reply.onText)
 		if err != nil {
@@ -170,15 +186,23 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 			}
 			break
 		}
-		// Tools arrive in M5; until then every call is answered with an error.
 		var results []llm.Block
 		for _, u := range uses {
-			results = append(results, llm.Block{Type: llm.BlockToolResult, ToolUseID: u.ToolUseID, Result: "tool not available", IsError: true})
+			results = append(results, r.execTool(ctx, st, u))
 		}
 		messages = append(messages, llm.Message{Role: "user", Blocks: results})
 		if turn == cfg.Agent.MaxTurns-1 {
+			out.Outcome = "error"
 			final = "I stopped after the maximum number of steps without finishing. Try narrowing the request."
 		}
+	}
+	if st.tracker.Active() {
+		header := "Done"
+		if out.Outcome != "ok" {
+			header = "Stopped"
+		}
+		st.tracker.Finish(out.Outcome == "ok", header)
+		st.tracker.Flush(context.WithoutCancel(ctx))
 	}
 	if strings.TrimSpace(final) == "" {
 		final = "_(no answer)_"
@@ -186,6 +210,16 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 	out.Text = final
 	out.Reply = reply.finish(context.WithoutCancel(ctx), final)
 	return out
+}
+
+// execTool runs one tool call and returns its tool_result block.
+func (r *Runner) execTool(ctx context.Context, st *taskState, u llm.Block) llm.Block {
+	switch u.ToolName {
+	case ChecklistTool:
+		return r.runChecklistTool(ctx, st, u)
+	default:
+		return toolError(u, fmt.Sprintf("unknown tool %q", u.ToolName))
+	}
 }
 
 // record stores usage for one model call.

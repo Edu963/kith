@@ -57,7 +57,8 @@ func (h *harness) task(text string) Task {
 
 func TestSimpleAnswerStreamsIntoThread(t *testing.T) {
 	h := newHarness(t, nil)
-	h.api.Script(fakeapi.Reply{Text: "Deploys are frozen on Fridays, per the decision last week.", ChunkDelay: 5 * time.Millisecond, InputToks: 1000, OutputToks: 20})
+	answer := "Deploys are frozen on Fridays, per the decision last week. Hotfixes still need two approvals."
+	h.api.Script(fakeapi.Reply{Text: answer, ChunkDelay: 5 * time.Millisecond, InputToks: 1000, OutputToks: 20})
 	out := h.runner.Run(context.Background(), h.task("what's our deploy policy?"))
 	if out.Outcome != "ok" || out.Turns != 1 {
 		t.Fatalf("outcome = %+v", out)
@@ -67,7 +68,7 @@ func TestSimpleAnswerStreamsIntoThread(t *testing.T) {
 		t.Fatalf("want exactly one reply message, got %d", len(msgs))
 	}
 	m := msgs[0]
-	if m.Body != "Deploys are frozen on Fridays, per the decision last week." {
+	if m.Body != answer {
 		t.Fatalf("final body = %q", m.Body)
 	}
 	if m.Out.ThreadRoot != "$trigger" || m.Out.ReplyTo != "$trigger" {
@@ -137,5 +138,79 @@ func TestRefusal(t *testing.T) {
 	out := h.runner.Run(context.Background(), h.task("something bad"))
 	if out.Outcome != "refused" || !strings.Contains(h.chat.Messages(room)[0].Body, "can't help") {
 		t.Fatalf("refusal not handled: %+v", out)
+	}
+}
+
+func TestChecklistLifecycle(t *testing.T) {
+	h := newHarness(t, nil)
+	h.api.Script(
+		fakeapi.Reply{ToolUses: []fakeapi.ToolUse{{Name: ChecklistTool, Input: map[string]any{"steps": []map[string]any{
+			{"title": "Read the thread", "status": "in_progress"}, {"title": "Draft the summary", "status": "pending"},
+		}}}}},
+		fakeapi.Reply{ToolUses: []fakeapi.ToolUse{{Name: ChecklistTool, Input: map[string]any{"steps": []map[string]any{
+			{"title": "Read the thread", "status": "done"}, {"title": "Draft the summary", "status": "in_progress"},
+		}}}}},
+		fakeapi.Reply{Text: "Here is the summary of the thread you asked for, in three bullet points."},
+	)
+	out := h.runner.Run(context.Background(), h.task("summarise this thread"))
+	if out.Outcome != "ok" || out.Turns != 3 {
+		t.Fatalf("outcome = %+v", out)
+	}
+	msgs := h.chat.Messages(room)
+	if len(msgs) != 2 {
+		t.Fatalf("want status message + answer, got %d", len(msgs))
+	}
+	status, answer := msgs[0], msgs[1]
+	if !status.Out.Notice || status.Out.ThreadRoot != "$trigger" {
+		t.Fatalf("status message not a threaded notice: %+v", status.Out)
+	}
+	if !strings.HasPrefix(status.Edits[0], "**Working on it**") || !strings.Contains(status.Edits[0], "✅ Read the thread") {
+		t.Fatalf("first edit = %q", status.Edits[0])
+	}
+	if !strings.Contains(status.Body, "**Done**") || !strings.Contains(status.Body, "✅ Draft the summary") {
+		t.Fatalf("final checklist = %q", status.Body)
+	}
+	if !strings.Contains(answer.Body, "three bullet points") {
+		t.Fatalf("answer = %q", answer.Body)
+	}
+	// The tool result was fed back to the model.
+	if !strings.Contains(h.api.Requests()[1].AllText(), "Checklist updated (2 steps)") {
+		t.Fatal("tool result not returned to model")
+	}
+}
+
+func TestMaxTurnsStops(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) { c.Agent.MaxTurns = 2 })
+	h.api.SetHandler(func(fakeapi.Request) fakeapi.Reply {
+		return fakeapi.Reply{ToolUses: []fakeapi.ToolUse{{Name: ChecklistTool, Input: map[string]any{"steps": []map[string]any{{"title": "loop", "status": "in_progress"}}}}}}
+	})
+	out := h.runner.Run(context.Background(), h.task("loop forever"))
+	if out.Outcome != "error" || out.Turns != 2 {
+		t.Fatalf("outcome = %+v", out)
+	}
+	msgs := h.chat.Messages(room)
+	if !strings.Contains(msgs[0].Body, "**Stopped**") || !strings.Contains(msgs[0].Body, "❌ loop") {
+		t.Fatalf("checklist not marked stopped: %q", msgs[0].Body)
+	}
+	if !strings.Contains(msgs[len(msgs)-1].Body, "maximum number of steps") {
+		t.Fatalf("final = %q", msgs[len(msgs)-1].Body)
+	}
+}
+
+func TestShortPreambleNotPostedBeforeToolCall(t *testing.T) {
+	h := newHarness(t, nil)
+	h.api.Script(
+		fakeapi.Reply{Text: "Let me check.", ToolUses: []fakeapi.ToolUse{{Name: ChecklistTool, Input: map[string]any{"steps": []map[string]any{{"title": "check", "status": "done"}}}}}},
+		fakeapi.Reply{Text: "All good."},
+	)
+	h.runner.Run(context.Background(), h.task("check"))
+	msgs := h.chat.Messages(room)
+	if len(msgs) != 2 || msgs[1].Body != "All good." {
+		t.Fatalf("messages = %+v", msgs)
+	}
+	for _, m := range msgs {
+		if strings.Contains(m.Body, "Let me check") {
+			t.Fatal("preamble leaked into the chat")
+		}
 	}
 }

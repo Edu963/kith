@@ -148,11 +148,11 @@ func TestTriggersAndInstructions(t *testing.T) {
 	if !strings.Contains(b.User, "ambient mode") || !strings.Contains(b.User, "<room_instructions>\nAnswer in French.") {
 		t.Fatalf("ambient/room instructions missing:\n%s", b.User)
 	}
-	if !strings.Contains(b.System, "update_checklist") {
+	if !strings.Contains(b.System, "write tools") {
 		t.Fatal("tool guidance missing when tools are available")
 	}
 	sys := SystemPrompt("kith", false, "Always be kind.")
-	if strings.Contains(sys, "update_checklist") || !strings.Contains(sys, "Always be kind.") {
+	if strings.Contains(sys, "write tools") || !strings.Contains(sys, "update_checklist") || !strings.Contains(sys, "Always be kind.") {
 		t.Fatal("operator instructions / tool guidance wrong")
 	}
 }

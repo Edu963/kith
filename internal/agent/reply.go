@@ -12,6 +12,10 @@ import (
 	"github.com/Edu963/kith/internal/matrix"
 )
 
+// minFirstPost is the minimum length of streamed text before the reply is
+// first posted.
+const minFirstPost = 60
+
 // replyStreamer turns streamed model text into one chat message: it posts the
 // message when the first text arrives and then edits it (m.replace) at most
 // once per interval. The final text is always written by finish.
@@ -110,6 +114,13 @@ func (s *replyStreamer) flush(ctx context.Context, final bool) {
 		display += " …"
 	}
 	if display == "" || display == s.sent {
+		s.mu.Unlock()
+		return
+	}
+	// Don't post a tiny preamble ("Let me check…") that a tool call is about
+	// to supersede; wait until the text is substantial or final.
+	if s.eventID == "" && !final && len([]rune(text)) < minFirstPost {
+		s.dirty = true
 		s.mu.Unlock()
 		return
 	}
