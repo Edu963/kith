@@ -115,6 +115,7 @@ type Agent struct {
 	TaskTimeout         time.Duration `yaml:"task_timeout"`
 	MaxConcurrentTasks  int           `yaml:"max_concurrent_tasks"`
 	MemoryUpdateEnabled bool          `yaml:"memory_update_enabled"`
+	MemoryMaxItems      int           `yaml:"memory_max_items"`
 }
 
 // Permissions configures power-level gates.
@@ -241,6 +242,7 @@ func Defaults() Config {
 			TaskTimeout:         20 * time.Minute,
 			MaxConcurrentTasks:  8,
 			MemoryUpdateEnabled: true,
+			MemoryMaxItems:      100,
 		},
 		Permissions: Permissions{AdminPowerLevel: 50, MemoryPowerLevel: 0, ApprovalPowerLevel: 50},
 		Tools: Tools{

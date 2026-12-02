@@ -16,10 +16,13 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/Edu963/kith/internal/checklist"
+	"github.com/Edu963/kith/internal/commands"
 	"github.com/Edu963/kith/internal/config"
 	"github.com/Edu963/kith/internal/llm"
 	"github.com/Edu963/kith/internal/matrix"
+	"github.com/Edu963/kith/internal/memory"
 	"github.com/Edu963/kith/internal/observability"
+	"github.com/Edu963/kith/internal/policy"
 	"github.com/Edu963/kith/internal/prompt"
 	"github.com/Edu963/kith/internal/store"
 )
@@ -54,6 +57,8 @@ type Deps struct {
 	Log     *slog.Logger
 	// OperatorInstructions is the content of agent.system_prompt_file.
 	OperatorInstructions string
+	// Memory updates room memory after successful tasks (optional).
+	Memory *memory.Updater
 }
 
 // Runner executes tasks with bounded concurrency.
@@ -134,10 +139,7 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 	if err != nil {
 		log.Error("load room config", "err", err)
 	}
-	model := cfg.Anthropic.Model
-	if roomCfg.Model != "" {
-		model = roomCfg.Model
-	}
+	model := policy.Model(cfg, roomCfg)
 
 	r.d.Chat.SetTyping(ctx, t.RoomID, true)
 	defer r.d.Chat.SetTyping(context.WithoutCancel(ctx), t.RoomID, false)
@@ -209,7 +211,50 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 	}
 	out.Text = final
 	out.Reply = reply.finish(context.WithoutCancel(ctx), final)
+	r.auditTask(ctx, t, model, &out)
+	if out.Outcome == "ok" && cfg.Agent.MemoryUpdateEnabled && r.d.Memory != nil {
+		r.updateMemory(ctx, t, in, &out)
+	}
 	return out
+}
+
+// updateMemory runs the post-task memory update and accounts for its cost.
+func (r *Runner) updateMemory(ctx context.Context, t Task, in prompt.Input, out *Outcome) {
+	res, err := r.d.Memory.Update(ctx, memory.Exchange{
+		RoomID: string(t.RoomID), Requester: string(t.Requester), Request: t.Text, Answer: out.Text, Thread: in.Thread,
+	})
+	var tokens, cost int64
+	if res.Response != nil {
+		cost = r.record(ctx, t, out.TaskID, res.Response, store.PurposeMemory, out)
+		tokens = res.Response.Usage.Total()
+	}
+	if err != nil {
+		r.d.Log.Warn("memory update failed", "task_id", out.TaskID, "room_id", t.RoomID, "err", err)
+		return
+	}
+	if res.Added+res.Removed > 0 || res.SummaryUpdated {
+		r.audit(ctx, store.AuditEvent{RoomID: string(t.RoomID), Actor: memory.Author, Action: "memory.update", Target: out.TaskID,
+			Details: map[string]any{"added": res.Added, "removed": res.Removed, "summary_updated": res.SummaryUpdated},
+			Tokens:  tokens, CostMicros: cost})
+	}
+}
+
+// auditTask records the finished task. Message bodies are included only
+// with audit.log_content.
+func (r *Runner) auditTask(ctx context.Context, t Task, model string, out *Outcome) {
+	details := map[string]any{"trigger": t.Trigger, "outcome": out.Outcome, "turns": out.Turns, "model": model, "event_id": string(t.ReplyTo)}
+	if r.d.Cfg.Audit.LogContent {
+		details["request"] = t.Text
+		details["answer"] = out.Text
+	}
+	r.audit(ctx, store.AuditEvent{RoomID: string(t.RoomID), Actor: string(t.Requester), Action: "task." + t.Trigger,
+		Target: out.TaskID, Details: details, Tokens: out.Usage.Total(), CostMicros: out.Cost})
+}
+
+func (r *Runner) audit(ctx context.Context, ev store.AuditEvent) {
+	if err := r.d.Store.AppendAudit(context.WithoutCancel(ctx), ev); err != nil {
+		r.d.Log.Error("audit append failed", "action", ev.Action, "err", err)
+	}
 }
 
 // execTool runs one tool call and returns its tool_result block.
@@ -223,7 +268,7 @@ func (r *Runner) execTool(ctx context.Context, st *taskState, u llm.Block) llm.B
 }
 
 // record stores usage for one model call.
-func (r *Runner) record(ctx context.Context, t Task, taskID string, resp *llm.Response, purpose string, out *Outcome) {
+func (r *Runner) record(ctx context.Context, t Task, taskID string, resp *llm.Response, purpose string, out *Outcome) int64 {
 	cost := r.d.Pricer.CostMicros(resp.Model, resp.Usage)
 	if out != nil {
 		out.Usage.Add(resp.Usage)
@@ -243,6 +288,7 @@ func (r *Runner) record(ctx context.Context, t Task, taskID string, resp *llm.Re
 	if err != nil {
 		r.d.Log.Error("record usage", "err", err)
 	}
+	return cost
 }
 
 // gather collects memory and history for the prompt.
@@ -266,17 +312,18 @@ func (r *Runner) gather(ctx context.Context, t Task, roomCfg store.RoomConfig) p
 		}
 	}
 	limit := cfg.Agent.HistoryMaxMessages
+	isCmd := func(e matrix.HistoryEntry) bool { return commands.IsCommand(cfg.Matrix.CommandPrefix, e.Body) }
 	inThread := map[id.EventID]bool{}
 	if t.ThreadRoot != "" && t.ThreadRoot != t.ReplyTo {
 		for _, e := range r.d.Chat.ThreadHistory(ctx, t.RoomID, t.ThreadRoot, limit) {
 			inThread[e.EventID] = true
-			if e.EventID != t.ReplyTo {
+			if e.EventID != t.ReplyTo && !isCmd(e) {
 				in.Thread = append(in.Thread, toPromptMessage(e))
 			}
 		}
 	}
 	for _, e := range r.d.Chat.RoomHistory(ctx, t.RoomID, limit) {
-		if e.EventID == t.ReplyTo || inThread[e.EventID] || e.ThreadRoot != "" {
+		if e.EventID == t.ReplyTo || inThread[e.EventID] || e.ThreadRoot != "" || isCmd(e) {
 			continue
 		}
 		in.Room = append(in.Room, toPromptMessage(e))

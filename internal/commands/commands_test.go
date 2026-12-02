@@ -1,0 +1,180 @@
+package commands
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"maunium.net/go/mautrix/id"
+
+	"github.com/Edu963/kith/internal/config"
+	"github.com/Edu963/kith/internal/matrix"
+	"github.com/Edu963/kith/internal/store"
+	"github.com/Edu963/kith/internal/store/sqlstore"
+	"github.com/Edu963/kith/internal/testutil/fakechat"
+)
+
+const room = id.RoomID("!r:x")
+
+type h struct {
+	t     *testing.T
+	r     *Router
+	chat  *fakechat.Chat
+	store *sqlstore.Store
+	n     int
+}
+
+func newH(t *testing.T) *h {
+	cfg := config.Defaults()
+	cfg.Admins = []string{"@root:x"}
+	st, err := sqlstore.OpenSQLite(context.Background(), filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	chat := fakechat.New("@kith:x")
+	chat.Levels["@admin:x"] = 100
+	chat.Levels["@mod:x"] = 50
+	return &h{t: t, r: New(Deps{Cfg: &cfg, Chat: chat, Store: st}), chat: chat, store: st}
+}
+
+// run sends body as sender and returns the bot's reply.
+func (h *h) run(sender id.UserID, body string) string {
+	h.t.Helper()
+	h.n++
+	m := &matrix.Message{RoomID: room, EventID: id.EventID("$c" + string(rune('a'+h.n))), Sender: sender, Body: body}
+	req, ok := h.r.Parse(m)
+	if !ok {
+		h.t.Fatalf("not a command: %q", body)
+	}
+	h.r.Exec(context.Background(), req)
+	msgs := h.chat.Messages(room)
+	last := msgs[len(msgs)-1]
+	if !last.Out.Notice || last.Out.ReplyTo != m.EventID {
+		h.t.Fatalf("reply must be a notice replying to the command: %+v", last.Out)
+	}
+	return last.Body
+}
+
+func expect(t *testing.T, got string, wants ...string) {
+	t.Helper()
+	for _, w := range wants {
+		if !strings.Contains(got, w) {
+			t.Fatalf("reply %q does not contain %q", got, w)
+		}
+	}
+}
+
+func TestParse(t *testing.T) {
+	r := newH(t).r
+	cases := []struct {
+		body, name string
+		args       []string
+		mentions   bool
+		ok         bool
+	}{
+		{"!agent memory add fact hi there", "memory", []string{"add", "fact", "hi", "there"}, false, true},
+		{"!agent", "", nil, false, true},
+		{"!agentx memory", "", nil, false, false},
+		{"hello !agent memory", "", nil, false, false},
+		{"kith: !agent help", "help", nil, true, true},
+		{`!agent schedule "0 9 * * 1" weekly digest`, "schedule", []string{"0 9 * * 1", "weekly", "digest"}, false, true},
+		{"!agent schedule “0 9 * * 1” x", "schedule", []string{"0 9 * * 1", "x"}, false, true},
+		{"!agent CONFIG Show", "config", []string{"Show"}, false, true},
+	}
+	for _, c := range cases {
+		req, ok := r.Parse(&matrix.Message{Body: c.body, MentionsBot: c.mentions})
+		if ok != c.ok {
+			t.Errorf("%q: ok=%v", c.body, ok)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if req.Name != c.name || strings.Join(req.Args, "|") != strings.Join(c.args, "|") {
+			t.Errorf("%q: name=%q args=%q", c.body, req.Name, req.Args)
+		}
+	}
+	req, _ := r.Parse(&matrix.Message{Body: "!agent memory edit 3   new  text here"})
+	if got := req.RestAfter(2); got != "new  text here" {
+		t.Errorf("RestAfter = %q", got)
+	}
+}
+
+func TestMemoryCommands(t *testing.T) {
+	h := newH(t)
+	expect(t, h.run("@bob:x", "!agent memory"), "don't remember anything")
+	expect(t, h.run("@bob:x", "!agent memory add decision Ship on Tuesdays"), "#1", "decision")
+	expect(t, h.run("@bob:x", "!agent memory add just a note"), "#2", "note")
+	_ = h.store.SetSummary(context.Background(), string(room), "Release planning")
+	_, _ = h.store.AddMemory(context.Background(), store.MemoryItem{RoomID: string(room), Kind: "fact", Content: "Learned thing", CreatedBy: "kith"})
+	expect(t, h.run("@bob:x", "!agent memory show"), "_Summary:_ Release planning", "**#1** [decision] Ship on Tuesdays _(added by @bob:x)_", "Learned thing _(learned)_")
+	expect(t, h.run("@bob:x", "!agent memory edit #1 Ship on Wednesdays"), "Updated #1")
+	expect(t, h.run("@bob:x", "!agent memory forget 2"), "Forgot #2")
+	expect(t, h.run("@bob:x", "!agent memory forget 2"), "no memory item #2")
+	expect(t, h.run("@bob:x", "!agent memory edit abc x"), "item number")
+	expect(t, h.run("@bob:x", "!agent memory add "+strings.Repeat("x", 600)), "limited to 500")
+
+	// Wipe needs room admin and confirmation.
+	expect(t, h.run("@bob:x", "!agent memory wipe confirm"), "power level 50")
+	expect(t, h.run("@mod:x", "!agent memory wipe"), "wipe confirm")
+	expect(t, h.run("@mod:x", "!agent memory wipe confirm"), "Wiped")
+	items, _ := h.store.ListMemory(context.Background(), string(room))
+	if len(items) != 0 {
+		t.Fatalf("wipe left %d items", len(items))
+	}
+	audit, _ := h.store.ListAudit(context.Background(), string(room), 50)
+	actions := map[string]bool{}
+	for _, a := range audit {
+		actions[a.Action] = true
+	}
+	for _, want := range []string{"memory.add", "memory.edit", "memory.forget", "memory.wipe"} {
+		if !actions[want] {
+			t.Errorf("audit missing %s", want)
+		}
+	}
+}
+
+func TestMemoryPowerLevel(t *testing.T) {
+	h := newH(t)
+	h.r.Cfg.Permissions.MemoryPowerLevel = 10
+	expect(t, h.run("@bob:x", "!agent memory"), "power level 10")
+	expect(t, h.run("@root:x", "!agent memory"), "don't remember") // global admin bypasses
+}
+
+func TestConfigCommands(t *testing.T) {
+	h := newH(t)
+	expect(t, h.run("@bob:x", "!agent config"), "claude-sonnet-5-5` _(default)_", "power level ≥ 50", "Ambient mode: off", "$5.00")
+	expect(t, h.run("@bob:x", "!agent config model claude-opus-5-5"), "power level 50")
+	expect(t, h.run("@admin:x", "!agent config model gpt-4"), "doesn't look like")
+	expect(t, h.run("@admin:x", "!agent config model claude-opus-5-5"), "claude-opus-5-5")
+	expect(t, h.run("@admin:x", "!agent config approval-level 75"), "≥ 75")
+	expect(t, h.run("@admin:x", "!agent config instructions Answer in French, briefly."), "saved")
+	out := h.run("@bob:x", "!agent config show")
+	expect(t, out, "claude-opus-5-5", "≥ 75", "> Answer in French, briefly.")
+	rc, _ := h.store.GetRoomConfig(context.Background(), string(room))
+	if rc.Model != "claude-opus-5-5" || rc.UpdatedBy != "@admin:x" || *rc.ApprovalPowerLevel != 75 {
+		t.Fatalf("stored config: %+v", rc)
+	}
+	expect(t, h.run("@admin:x", "!agent config model default"), "claude-sonnet-5-5")
+	expect(t, h.run("@admin:x", "!agent config bogus 1"), "Unknown setting")
+}
+
+func TestLinkCommands(t *testing.T) {
+	h := newH(t)
+	expect(t, h.run("@bob:x", "!agent link"), "No context crosses rooms")
+	expect(t, h.run("@admin:x", "!agent link add !other:x"), "administrators")
+	expect(t, h.run("@root:x", "!agent link add other"), "room ID")
+	expect(t, h.run("@root:x", "!agent link add !r:x"), "itself")
+	expect(t, h.run("@root:x", "!agent link add !other:x"), "can now read the memory of `!other:x`")
+	expect(t, h.run("@bob:x", "!agent link list"), "!other:x", "@root:x")
+	expect(t, h.run("@root:x", "!agent link remove !other:x"), "Unlinked")
+	expect(t, h.run("@root:x", "!agent link remove !other:x"), "isn't linked")
+}
+
+func TestHelpAndUnknown(t *testing.T) {
+	h := newH(t)
+	expect(t, h.run("@bob:x", "!agent"), "`!agent memory", "`!agent config", "`!agent link")
+	expect(t, h.run("@bob:x", "!agent frobnicate"), "Unknown command `frobnicate`")
+}

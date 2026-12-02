@@ -74,6 +74,9 @@ agent:
   task_timeout: 20m
   max_concurrent_tasks: 8
   memory_update_enabled: true
+  # Model-written memory items kept per room (oldest are pruned first; items
+  # people added are never pruned).
+  memory_max_items: 100
 
 permissions:
   admin_power_level: 50        # change room config, tools, budget, ambient, schedules

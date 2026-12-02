@@ -14,10 +14,12 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/Edu963/kith/internal/agent"
+	"github.com/Edu963/kith/internal/commands"
 	"github.com/Edu963/kith/internal/config"
 	"github.com/Edu963/kith/internal/dbopen"
 	"github.com/Edu963/kith/internal/llm"
 	"github.com/Edu963/kith/internal/matrix"
+	"github.com/Edu963/kith/internal/memory"
 	"github.com/Edu963/kith/internal/observability"
 	"github.com/Edu963/kith/internal/store"
 	"github.com/Edu963/kith/internal/store/sqlstore"
@@ -32,16 +34,17 @@ type Options struct {
 
 // Bot is a running kith instance.
 type Bot struct {
-	cfg     *config.Config
-	log     *slog.Logger
-	metrics *observability.Metrics
-	health  *observability.Health
-	chat    *matrix.Client
-	store   store.Store
-	llm     llm.Client
-	pricer  *llm.Pricer
-	runner  *agent.Runner
-	closers []func() error
+	cfg      *config.Config
+	log      *slog.Logger
+	metrics  *observability.Metrics
+	health   *observability.Health
+	chat     *matrix.Client
+	store    store.Store
+	llm      llm.Client
+	pricer   *llm.Pricer
+	runner   *agent.Runner
+	commands *commands.Router
+	closers  []func() error
 }
 
 // Run starts kith and blocks until ctx is cancelled.
@@ -129,10 +132,15 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger) (*Bot, error
 	}
 	b.chat = chat
 	b.closers = append(b.closers, chat.Close)
+	mem := &memory.Updater{
+		LLM: b.llm, Store: st, Model: cfg.Anthropic.CheapModel, Effort: cfg.Anthropic.CheapEffort,
+		MaxItems: cfg.Agent.MemoryMaxItems, Log: log.With("component", "memory"),
+	}
 	b.runner = agent.New(agent.Deps{
 		Cfg: cfg, Chat: chat, LLM: b.llm, Store: st, Pricer: b.pricer, Metrics: b.metrics,
-		Log: log.With("component", "agent"), OperatorInstructions: operator,
+		Log: log.With("component", "agent"), OperatorInstructions: operator, Memory: mem,
 	})
+	b.commands = commands.New(commands.Deps{Cfg: cfg, Chat: chat, Store: st, Log: log.With("component", "commands")})
 	b.health.Register("matrix_sync", chat.Ready)
 	chat.SetHandler(b)
 	ok = true
@@ -193,6 +201,10 @@ func (b *Bot) HandleMessage(ctx context.Context, m *matrix.Message) {
 	b.metrics.EventsReceived.WithLabelValues("message").Inc()
 	if m.IsNotice {
 		return // never react to other bots' notices
+	}
+	if req, ok := b.commands.Parse(m); ok {
+		go b.commands.Exec(ctx, req)
+		return
 	}
 	trigger := ""
 	switch {

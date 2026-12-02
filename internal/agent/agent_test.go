@@ -13,6 +13,7 @@ import (
 	"github.com/Edu963/kith/internal/llm"
 	"github.com/Edu963/kith/internal/llm/fakeapi"
 	"github.com/Edu963/kith/internal/matrix"
+	"github.com/Edu963/kith/internal/memory"
 	"github.com/Edu963/kith/internal/store"
 	"github.com/Edu963/kith/internal/store/sqlstore"
 	"github.com/Edu963/kith/internal/testutil/fakechat"
@@ -212,5 +213,69 @@ func TestShortPreambleNotPostedBeforeToolCall(t *testing.T) {
 		if strings.Contains(m.Body, "Let me check") {
 			t.Fatal("preamble leaked into the chat")
 		}
+	}
+}
+
+func TestMemoryUpdateAuditAndLinks(t *testing.T) {
+	h := newHarness(t, nil)
+	h.runner.d.Memory = &memory.Updater{LLM: h.runner.d.LLM, Store: h.store, Model: "claude-haiku-5-5", Effort: "low", MaxItems: 50}
+	h.api.SetHandler(func(r fakeapi.Request) fakeapi.Reply {
+		if r.Model == "claude-haiku-5-5" {
+			return fakeapi.Reply{Model: r.Model, InputToks: 300, OutputToks: 40, Text: `{"summary":"Choosing a database.","add":[{"kind":"decision","content":"Use Postgres"}],"remove":[]}`}
+		}
+		return fakeapi.Reply{Text: "Postgres, as decided last week.", InputToks: 1000, OutputToks: 10}
+	})
+	ctx := context.Background()
+	_, _ = h.store.AddMemory(ctx, store.MemoryItem{RoomID: "!other:x", Kind: "fact", Content: "Ops team prefers managed databases", CreatedBy: "@ops:x"})
+	_, _ = h.store.AddMemory(ctx, store.MemoryItem{RoomID: "!secret:x", Kind: "fact", Content: "Unlinked secret room fact", CreatedBy: "@x:x"})
+	_ = h.store.AddLink(ctx, store.RoomLink{FromRoom: string(room), ToRoom: "!other:x", CreatedBy: "@root:x"})
+	h.chat.AddHistory(room, matrix.HistoryEntry{EventID: "$cmd", Sender: "@bob:x", Body: "!agent memory show"})
+
+	out := h.runner.Run(ctx, h.task("which db?"))
+	if out.Outcome != "ok" {
+		t.Fatalf("outcome %+v", out)
+	}
+	prompt := h.api.Requests()[0].LastUserText()
+	if !strings.Contains(prompt, "Ops team prefers managed databases") || strings.Contains(prompt, "Unlinked secret room fact") {
+		t.Fatalf("linked memory wrong:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "!agent memory show") {
+		t.Fatal("commands must be filtered from history")
+	}
+	items, _ := h.store.ListMemory(ctx, string(room))
+	if len(items) != 2 {
+		t.Fatalf("memory after update: %+v", items)
+	}
+	usage, _ := h.store.UsageBreakdown(ctx, string(room), time.Now().Add(-time.Hour))
+	purposes := map[string]int64{}
+	for _, u := range usage {
+		purposes[u.Purpose] += u.Tokens
+	}
+	if purposes[store.PurposeTask] != 1010 || purposes[store.PurposeMemory] != 340 {
+		t.Fatalf("usage by purpose: %v", purposes)
+	}
+	audit, _ := h.store.ListAudit(ctx, string(room), 10)
+	actions := map[string]store.AuditEvent{}
+	for _, a := range audit {
+		actions[a.Action] = a
+	}
+	task, ok := actions["task.mention"]
+	if !ok || task.Actor != "@alice:x" || task.Tokens != 1010 {
+		t.Fatalf("task audit: %+v", task)
+	}
+	if _, leaked := task.Details["request"]; leaked {
+		t.Fatal("message content must not be audited unless audit.log_content is set")
+	}
+	if mu, ok := actions["memory.update"]; !ok || mu.Tokens != 340 || mu.Actor != "kith" {
+		t.Fatalf("memory update audit: %+v", mu)
+	}
+}
+
+func TestAuditLogContentOptIn(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) { c.Audit.LogContent = true })
+	h.runner.Run(context.Background(), h.task("hello audit"))
+	audit, _ := h.store.ListAudit(context.Background(), string(room), 10)
+	if len(audit) == 0 || audit[0].Details["request"] != "hello audit" || audit[0].Details["answer"] == nil {
+		t.Fatalf("content not logged with log_content: %+v", audit)
 	}
 }

@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -79,4 +80,30 @@ func countEdits(tc *testClient, target id.EventID) int {
 		}
 	}
 	return n
+}
+
+// join makes the client join room.
+func (tc *testClient) join(room id.RoomID) {
+	tc.t.Helper()
+	if _, err := tc.cli.JoinRoomByID(context.Background(), room); err != nil {
+		tc.t.Fatalf("join: %v", err)
+	}
+}
+
+// command sends a command and waits for the bot's notice replying to it.
+func (tc *testClient) command(room id.RoomID, bot id.UserID, text, want string) string {
+	tc.t.Helper()
+	target := tc.say(room, text)
+	evt := tc.waitFor(60*time.Second, "reply to "+text, func(evt *event.Event) bool {
+		if evt.RoomID != room || evt.Sender != bot || evt.Type != event.EventMessage {
+			return false
+		}
+		c := evt.Content.AsMessage()
+		return c.MsgType == event.MsgNotice && c.RelatesTo != nil && c.RelatesTo.GetReplyTo() == target
+	})
+	body := evt.Content.AsMessage().Body
+	if !strings.Contains(body, want) {
+		tc.t.Fatalf("reply to %q = %q, want %q", text, body, want)
+	}
+	return body
 }
