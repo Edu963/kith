@@ -1,5 +1,9 @@
 # kith
 
+[![CI](https://github.com/Edu963/kith/actions/workflows/ci.yml/badge.svg)](https://github.com/Edu963/kith/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Go](https://img.shields.io/github/go-mod/go-version/Edu963/kith)](go.mod)
+
 **A self-hosted AI teammate for Matrix and Element, powered by Claude.**
 
 kith joins your rooms as one shared teammate. @-mention it (or DM it) and it answers in a thread, showing a live checklist while it works. It remembers each room's context, uses your MCP tools (asking a person to approve anything that changes something) and stays within the spend limits you set. Encrypted rooms work, with cross-signing.
@@ -88,6 +92,7 @@ To run kith in a container too: `ANTHROPIC_API_KEY=... docker compose -f dev/doc
      -p 9090:9090 ghcr.io/edu963/kith:<version>
    ```
 
+   Container images are published to GHCR when a version is released. Until then, build one with `make image` (tag `kith:dev`),
    or build the binary with `make build` and run `./bin/kith run -config kith.yaml`. `kith config check` validates a config without starting.
 
 5. Invite the bot to a room. Room admins enable tools with `!agent tools enable <server>`.
