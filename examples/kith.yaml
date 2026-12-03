@@ -10,7 +10,8 @@
 #   KITH_MATRIX_PASSWORD   or KITH_MATRIX_ACCESS_TOKEN   bot account credentials
 #   KITH_PICKLE_KEY        encrypts the bot's E2EE keys at rest (required with E2EE)
 #   KITH_RECOVERY_KEY      optional: recovery key from a previous bootstrap
-#   ANTHROPIC_API_KEY      Claude API key
+#   ANTHROPIC_API_KEY      Claude API key (provider: anthropic)
+#   KITH_OPENAI_API_KEY    optional key for your own model server (provider: openai)
 #   KITH_POSTGRES_DSN      when storage.driver is postgres
 #   KITH_PII_TOKEN         optional bearer token for the PII sidecar
 
@@ -50,6 +51,13 @@ storage:
   driver: sqlite               # sqlite | postgres (DSN from KITH_POSTGRES_DSN)
   sqlite_path: ""              # default: <data_dir>/kith.db
 
+# Which model backend to use:
+#   anthropic  Claude through the Anthropic API (default)
+#   openai     your own model server: anything that speaks the OpenAI Chat
+#              Completions API, e.g. Ollama, vLLM, LM Studio, llama.cpp,
+#              LocalAI or a company AI gateway. Configure it under `openai:`.
+provider: anthropic
+
 anthropic:
   base_url: ""                 # leave empty for https://api.anthropic.com
   model: claude-sonnet-5-5     # default model; override per room with `!agent config model …`
@@ -62,6 +70,25 @@ anthropic:
   refusal_fallback: true       # server-side fallback model when the model declines
   pricing: {}                  # override USD per million tokens, e.g.
   #  claude-sonnet-5-5: {input_per_mtok: 2, output_per_mtok: 10, cache_read_per_mtok: 0.1, cache_write_per_mtok: 2.5}
+
+# Used when provider is openai ("bring your own model").
+openai:
+  base_url: ""                 # e.g. http://localhost:11434/v1 (Ollama), http://vllm:8000/v1
+  model: ""                    # e.g. llama3.1:8b, qwen2.5:32b, meta-llama/Llama-3.3-70B-Instruct
+  cheap_model: ""              # memory updates and the ambient gate; default: model
+  allowed_models: []           # extra models room admins may pick with `!agent config model`
+  max_tokens: 4096
+  max_retries: 2
+  request_timeout: 10m         # per streamed attempt; CPU-only servers can be slow
+  # How JSON answers are requested: json_schema | json_object | prompt
+  # (use prompt for servers that reject response_format).
+  structured_output: json_schema
+  strip_thinking: true         # hide <think>…</think> reasoning some models print
+  # When to offer the live-checklist tool: always | with_tools | never.
+  # Small models tend to call any tool they see, so by default it is only
+  # offered in rooms that have MCP tools enabled.
+  checklist_tool: with_tools
+  pricing: {}                  # self-hosted models cost $0 unless priced here; prefer token budgets
 
 agent:
   name: kith

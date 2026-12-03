@@ -148,14 +148,11 @@ func authorLabel(createdBy string) string {
 	return "a person"
 }
 
-// ParseProposal decodes model output, tolerating a Markdown code fence.
+// ParseProposal decodes model output, tolerating a Markdown code fence or
+// surrounding prose.
 func ParseProposal(text string) (Proposal, error) {
 	var p Proposal
-	text = strings.TrimSpace(text)
-	text = strings.TrimPrefix(text, "```json")
-	text = strings.TrimPrefix(text, "```")
-	text = strings.TrimSuffix(text, "```")
-	if err := json.Unmarshal([]byte(strings.TrimSpace(text)), &p); err != nil {
+	if err := llm.DecodeJSONObject(text, &p); err != nil {
 		return p, fmt.Errorf("memory proposal is not valid JSON: %w", err)
 	}
 	return p, nil

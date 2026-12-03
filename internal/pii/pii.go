@@ -174,14 +174,30 @@ func (s *Session) Redact(ctx context.Context, text string) (string, error) {
 	out := r.Text
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Longest placeholders first so "[P_1]" doesn't clobber "[P_10]".
-	newKeys := make([]string, 0, len(r.Tokens))
+	// Merge in order of first appearance, so that when the filter gives one
+	// value several placeholders ("[EMAIL_1]" and "[EMAIL_2]"), the one the
+	// model sees is always the first, whatever the map order.
+	order := make([]string, 0, len(r.Tokens))
 	for k := range r.Tokens {
-		newKeys = append(newKeys, k)
+		order = append(order, k)
 	}
-	sort.Slice(newKeys, func(i, j int) bool { return len(newKeys[i]) > len(newKeys[j]) })
+	pos := func(k string) int {
+		if i := strings.Index(out, k); i >= 0 {
+			return i
+		}
+		return len(out)
+	}
+	sort.Slice(order, func(i, j int) bool {
+		if pi, pj := pos(order[i]), pos(order[j]); pi != pj {
+			return pi < pj
+		}
+		return order[i] < order[j]
+	})
+	// Replace longest placeholders first so "[P_1]" doesn't clobber "[P_10]".
+	newKeys := append([]string(nil), order...)
+	sortLongestFirst(newKeys)
 	renames := map[string]string{}
-	for _, k := range newKeys {
+	for _, k := range order {
 		orig := r.Tokens[k]
 		if existing, ok := s.byVal[orig]; ok {
 			if existing != k {
@@ -221,8 +237,18 @@ func (s *Session) Redact(ctx context.Context, text string) (string, error) {
 	for k := range s.tokens {
 		s.keys = append(s.keys, k)
 	}
-	sort.Slice(s.keys, func(i, j int) bool { return len(s.keys[i]) > len(s.keys[j]) })
+	sortLongestFirst(s.keys)
 	return out, nil
+}
+
+// sortLongestFirst orders placeholders longest first, then alphabetically.
+func sortLongestFirst(keys []string) {
+	sort.Slice(keys, func(i, j int) bool {
+		if len(keys[i]) != len(keys[j]) {
+			return len(keys[i]) > len(keys[j])
+		}
+		return keys[i] < keys[j]
+	})
 }
 
 // Restore replaces placeholders in model output with the originals.

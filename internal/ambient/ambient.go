@@ -192,8 +192,8 @@ func (s *Service) gate(ctx context.Context, m *matrix.Message) (bool, error) {
 	fmt.Fprintf(&b, "</recent_messages_%s>\n\n<latest_message_%s>\n%s: %s\n</latest_message_%s>", nonce, nonce, clean(string(m.Sender)), clean(m.Body), nonce)
 
 	resp, err := s.LLM.Stream(ctx, llm.Request{
-		Model: s.Cfg.Anthropic.CheapModel, System: gateSystem, Messages: []llm.Message{llm.UserText(b.String())},
-		MaxTokens: 300, Effort: s.Cfg.Anthropic.CheapEffort, JSONSchema: Schema, Purpose: store.PurposeAmbient,
+		Model: s.Cfg.LLM().CheapModel, System: gateSystem, Messages: []llm.Message{llm.UserText(b.String())},
+		MaxTokens: 300, Effort: s.Cfg.LLM().CheapEffort, JSONSchema: Schema, Purpose: store.PurposeAmbient,
 	}, nil)
 	if err != nil {
 		return false, err
@@ -203,8 +203,7 @@ func (s *Service) gate(ctx context.Context, m *matrix.Message) (bool, error) {
 		Respond bool   `json:"respond"`
 		Reason  string `json:"reason"`
 	}
-	text := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(resp.Text()), "```json"), "```"))
-	if err := json.Unmarshal([]byte(text), &out); err != nil {
+	if err := llm.DecodeJSONObject(resp.Text(), &out); err != nil {
 		return false, fmt.Errorf("gate output is not valid JSON: %w", err)
 	}
 	s.Log.Debug("ambient gate", "room_id", m.RoomID, "respond", out.Respond, "reason", out.Reason)

@@ -12,6 +12,13 @@ make lint test         # must pass before you open a PR
 make integration       # end-to-end tests against the dev Synapse (fake Claude API, no key needed)
 ```
 
+Optional live checks against a self-hosted model server (e.g. Ollama):
+
+```sh
+KITH_TEST_OPENAI_URL=http://localhost:11434/v1 KITH_TEST_OPENAI_MODEL=llama3.1 go test -tags goolm -run TestOpenAILive ./internal/llm/
+KITH_IT_OPENAI_URL=http://localhost:11434/v1 KITH_IT_OPENAI_MODEL=llama3.1 make integration   # adds TestSelfHostedModelLive
+```
+
 Postgres store tests run when `KITH_TEST_POSTGRES_DSN` is set. `docker compose -f dev/docker-compose.yml --profile postgres up -d` starts one, with DSN `postgres://kith:kith-dev-only@localhost:5432/kith?sslmode=disable`.
 
 The build always uses `-tags goolm` and `CGO_ENABLED=0` (pure-Go crypto, static binary). The Makefile sets both.
@@ -34,4 +41,4 @@ The build always uses `-tags goolm` and `CGO_ENABLED=0` (pure-Go crypto, static 
 
 ## Project layout
 
-See [docs/architecture.md](docs/architecture.md) for the component map. In short: `cmd/kith` (CLI), `internal/bot` (wiring and routing), `internal/matrix` (Matrix/E2EE), `internal/agent` (the task loop), `internal/prompt`, `internal/llm` (Claude client and fake API), `internal/tools` (MCP), `internal/approval`, `internal/memory`, `internal/commands`, `internal/budget`, `internal/ambient`, `internal/scheduler`, `internal/pii`, `internal/store`.
+See [docs/architecture.md](docs/architecture.md) for the component map. In short: `cmd/kith` (CLI), `internal/bot` (wiring and routing), `internal/matrix` (Matrix/E2EE), `internal/agent` (the task loop), `internal/prompt`, `internal/llm` (Claude and OpenAI-compatible clients, fake API), `internal/tools` (MCP), `internal/approval`, `internal/memory`, `internal/commands`, `internal/budget`, `internal/ambient`, `internal/scheduler`, `internal/pii`, `internal/store`.

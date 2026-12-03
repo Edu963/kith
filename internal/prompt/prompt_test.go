@@ -151,7 +151,7 @@ func TestTriggersAndInstructions(t *testing.T) {
 	if !strings.Contains(b.System, "write tools") {
 		t.Fatal("tool guidance missing when tools are available")
 	}
-	sys := SystemPrompt("kith", false, "Always be kind.")
+	sys := SystemPrompt("kith", false, true, "Always be kind.", "Claude")
 	if strings.Contains(sys, "write tools") || !strings.Contains(sys, "update_checklist") || !strings.Contains(sys, "Always be kind.") {
 		t.Fatal("operator instructions / tool guidance wrong")
 	}

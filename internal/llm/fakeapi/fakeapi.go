@@ -1,6 +1,9 @@
-// Package fakeapi is an in-process fake of the Anthropic Messages API
-// (streaming only). Tests point the real SDK client at it to exercise the
-// production code path without credentials or network access.
+// Package fakeapi is an in-process fake of the Anthropic Messages API and of
+// the OpenAI-compatible Chat Completions API (streaming only). Tests point the
+// real clients at it to exercise the production code path without
+// credentials or network access. Both formats share one script queue, and
+// OpenAI requests are normalised into the same Request shape so that the
+// assertion helpers work for either.
 package fakeapi
 
 import (
@@ -49,6 +52,10 @@ type Request struct {
 	Tools    []map[string]any `json:"tools"`
 	Raw      []byte           `json:"-"`
 	Header   http.Header      `json:"-"`
+	// Format is "anthropic" or "openai".
+	Format string `json:"-"`
+	// OpenAI holds the raw decoded body of an OpenAI-format request.
+	OpenAI map[string]any `json:"-"`
 }
 
 // SystemText returns the concatenated system prompt.
@@ -180,13 +187,21 @@ func (s *Server) Requests() []Request {
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/v1/messages") {
+	openai := strings.HasSuffix(r.URL.Path, "/chat/completions")
+	if r.Method != http.MethodPost || (!openai && !strings.HasSuffix(r.URL.Path, "/v1/messages")) {
 		http.Error(w, `{"type":"error","error":{"type":"not_found_error","message":"not found"}}`, http.StatusNotFound)
 		return
 	}
 	raw, _ := io.ReadAll(r.Body)
 	var req Request
-	if err := json.Unmarshal(raw, &req); err != nil {
+	var err error
+	if openai {
+		req, err = parseOpenAI(raw)
+	} else {
+		err = json.Unmarshal(raw, &req)
+		req.Format = "anthropic"
+	}
+	if err != nil {
 		writeErr(w, 400, "invalid_request_error", err.Error(), nil)
 		return
 	}
@@ -205,7 +220,15 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	if reply.Status != 0 && reply.Status != http.StatusOK {
+		if openai {
+			writeOpenAIErr(w, reply.Status, reply.ErrorType, reply.ErrorMessage, reply.Headers)
+			return
+		}
 		writeErr(w, reply.Status, reply.ErrorType, reply.ErrorMessage, reply.Headers)
+		return
+	}
+	if openai {
+		s.streamOpenAI(w, req, reply, msgID)
 		return
 	}
 	s.stream(w, req, reply, msgID)

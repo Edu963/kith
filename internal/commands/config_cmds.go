@@ -3,15 +3,13 @@ package commands
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/Edu963/kith/internal/budget"
+	"github.com/Edu963/kith/internal/config"
 	"github.com/Edu963/kith/internal/policy"
 )
-
-var modelRe = regexp.MustCompile(`^claude-[a-z0-9][a-z0-9.\-]{1,60}$`)
 
 // MaxInstructionChars bounds room instructions.
 const MaxInstructionChars = 2000
@@ -44,8 +42,10 @@ func (r *Router) config(ctx context.Context, req *Request) (string, error) {
 			return "", Errorf("Usage: `config model <name|default>`")
 		case strings.EqualFold(val, "default"):
 			rc.Model = ""
-		case modelRe.MatchString(val):
+		case r.Cfg.RoomModelAllowed(val):
 			rc.Model = val
+		case r.Cfg.Provider == config.ProviderOpenAI:
+			return "", Errorf("`%s` isn't one of the models this deployment serves: %s.", escape(val), codeList(r.Cfg.RoomModelChoices()))
 		default:
 			return "", Errorf("`%s` doesn't look like a Claude model ID (e.g. `claude-sonnet-5-5`).", escape(val))
 		}
@@ -103,6 +103,9 @@ func (r *Router) showConfig(ctx context.Context, req *Request) (string, error) {
 	var b strings.Builder
 	b.WriteString("**Room settings**\n\n")
 	fmt.Fprintf(&b, "- Model: `%s`%s\n", policy.Model(r.Cfg, rc), defaultMark(rc.Model == ""))
+	if choices := r.Cfg.RoomModelChoices(); len(choices) > 1 {
+		fmt.Fprintf(&b, "  - Available here: %s\n", codeList(choices))
+	}
 	fmt.Fprintf(&b, "- Write-tool approval: power level ≥ %d%s\n", policy.ApprovalLevel(r.Cfg, rc), defaultMark(rc.ApprovalPowerLevel == nil))
 	onoff := "off"
 	if rc.AmbientEnabled {
@@ -134,4 +137,13 @@ func defaultMark(isDefault bool) string {
 		return " _(default)_"
 	}
 	return ""
+}
+
+// codeList renders names as `a`, `b`, `c`.
+func codeList(names []string) string {
+	q := make([]string, len(names))
+	for i, n := range names {
+		q[i] = "`" + escape(n) + "`"
+	}
+	return strings.Join(q, ", ")
 }

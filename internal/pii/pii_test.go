@@ -144,3 +144,22 @@ func TestClientWrapper(t *testing.T) {
 		t.Fatal("model was called although redaction failed")
 	}
 }
+
+func TestSessionMergesDuplicatePlaceholdersDeterministically(t *testing.T) {
+	sc := piisidecar.New("Alice Martin")
+	defer sc.Close()
+	f := New(config.PII{Provider: "http", HTTP: config.PIIHTTP{URL: sc.URL, RedactPath: "/redact", Timeout: 2 * time.Second}}, config.Secret{})
+	for i := 0; i < 50; i++ {
+		s := NewSession(f)
+		out, err := s.Redact(context.Background(), "Alice Martin (alice.martin@example.org); cc alice.martin@example.org")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out != "[PERSON_1] ([EMAIL_1]); cc [EMAIL_1]" {
+			t.Fatalf("run %d: %q", i, out)
+		}
+		if got := s.Restore(context.Background(), "mail [EMAIL_1]"); got != "mail alice.martin@example.org" {
+			t.Fatalf("restore = %q", got)
+		}
+	}
+}

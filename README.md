@@ -29,11 +29,12 @@ kith:   We decided on 14 Nov: no production deploys after 14:00 UTC on Fridays. 
 * **Scheduled tasks.** `!agent schedule "0 9 * * 1" summarise last week's decisions`.
 * **PII filter hook.** Redact before the model and restore after, through an HTTP sidecar such as Ocultar. It **fails closed**: if the filter is unreachable, nothing is sent.
 * **Prompt-injection hygiene.** Room content is wrapped as untrusted data, in tags with a random per-request suffix that content can't forge. See [docs/security.md](docs/security.md).
+* **Bring your own model.** Run on Claude, or on a model you host yourself (Ollama, vLLM, LM Studio, llama.cpp, LiteLLM, … anything OpenAI-compatible), so chat content never leaves your network. See [docs/self-hosted-models.md](docs/self-hosted-models.md).
 * **Operations.** A single static binary or a ~35 MB distroless image, SQLite or Postgres, `slog` logs, Prometheus metrics, health endpoints, retries with backoff on Matrix and API rate limits.
 
 ## Quick start (local, about 5 minutes)
 
-You need Docker (with Compose), Go 1.26+ and an [Anthropic API key](https://console.anthropic.com/).
+You need Docker (with Compose), Go 1.26+ and an [Anthropic API key](https://console.anthropic.com/), or your own model server (see below).
 
 ```sh
 git clone https://github.com/Edu963/kith && cd kith
@@ -52,6 +53,12 @@ Then:
 3. Send `@kith what can you do?`. The answer arrives in a thread.
 4. Try `!agent help`, `!agent memory`, `!agent usage`.
 
+**No Claude key, or your own AI?** Point kith at any OpenAI-compatible server instead:
+
+```sh
+KITH_PROVIDER=openai KITH_OPENAI_BASE_URL=http://localhost:11434/v1 KITH_OPENAI_MODEL=llama3.1 make run
+```
+
 On first start kith creates cross-signing keys and writes its **recovery key** to `data/recovery-key.txt`. In production, move it to your secret store and pass it as `KITH_RECOVERY_KEY`. Stop everything with `make dev-down`.
 
 To run kith in a container too: `ANTHROPIC_API_KEY=... docker compose -f dev/docker-compose.yml --profile bot up -d --build`.
@@ -67,7 +74,8 @@ To run kith in a container too: `ANTHROPIC_API_KEY=... docker compose -f dev/doc
    | `KITH_MATRIX_PASSWORD` or `KITH_MATRIX_ACCESS_TOKEN` | bot login (a password is needed once to bootstrap cross-signing) |
    | `KITH_PICKLE_KEY` | encrypts the bot's E2EE keys at rest; a long random string, keep it stable |
    | `KITH_RECOVERY_KEY` | after the first start, the recovery key from `recovery-key.txt` |
-   | `ANTHROPIC_API_KEY` | Claude API key |
+   | `ANTHROPIC_API_KEY` | Claude API key (default provider) |
+   | `KITH_OPENAI_API_KEY` | optional key for your own model server (`provider: openai`) |
    | `KITH_POSTGRES_DSN` | when `storage.driver: postgres` |
    | `KITH_PII_TOKEN` | optional bearer token for the PII sidecar |
 
@@ -107,6 +115,7 @@ The secrets are never read from the config file (a secret placed there is a vali
 
 * [Architecture](docs/architecture.md): components, request lifecycle, data model.
 * [Configuration](docs/configuration.md): every setting, the PII sidecar protocol and MCP setup.
+* [Bring your own model](docs/self-hosted-models.md): Ollama, vLLM, LM Studio, llama.cpp and gateways.
 * [Security](docs/security.md): threat model (prompt injection, tool misuse, keys, E2EE verification).
 * [Decision records](docs/decisions/): why things are the way they are.
 * [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md).

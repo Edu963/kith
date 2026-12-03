@@ -165,6 +165,10 @@ func TestValidationErrors(t *testing.T) {
 		"bad tool class":             {minimalYAML + "tools:\n  servers:\n    - {name: gh, transport: http, url: 'http://x', classes: {a: maybe}}\n", minimalEnv, "must be read or write"},
 		"pii http needs url":         {minimalYAML + "pii: {provider: http}\n", minimalEnv, "pii.http.url"},
 		"list policy needs inviters": {minimalYAML + "  invite_policy: list\n", minimalEnv, "allowed_inviters"},
+		"unknown provider":           {minimalYAML + "provider: bedrock\n", minimalEnv, "provider must be"},
+		"openai needs base_url":      {minimalYAML + "provider: openai\nopenai: {model: llama3.1}\n", minimalEnv, "openai.base_url"},
+		"openai needs model":         {minimalYAML + "provider: openai\nopenai: {base_url: 'http://localhost:11434/v1'}\n", minimalEnv, "openai.model"},
+		"openai structured output":   {minimalYAML + "provider: openai\nopenai: {base_url: 'http://h/v1', model: m, structured_output: xml}\n", minimalEnv, "structured_output"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -193,5 +197,44 @@ func TestEnvNamesCoverNestedFields(t *testing.T) {
 		if !strings.Contains(names, want) {
 			t.Errorf("EnvNames missing %s", want)
 		}
+	}
+}
+
+func TestOpenAIProvider(t *testing.T) {
+	y := minimalYAML + `
+provider: openai
+openai:
+  base_url: http://localhost:11434/v1
+  model: llama3.1:8b
+  allowed_models: [qwen2.5:32b, llama3.1:8b]
+  pricing:
+    qwen2.5:32b: {input_per_mtok: 0.1, output_per_mtok: 0.2}
+`
+	e := map[string]string{"KITH_OPENAI_API_KEY": "local-secret", "KITH_OPENAI_MAX_TOKENS": "2048"}
+	for k, v := range minimalEnv {
+		e[k] = v
+	}
+	cfg, err := load(writeFile(t, y), env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.LLM()
+	if s.Provider != ProviderOpenAI || s.Model != "llama3.1:8b" || s.CheapModel != "llama3.1:8b" || s.MaxTokens != 2048 || s.Effort != "" {
+		t.Fatalf("settings = %+v", s)
+	}
+	if cfg.Secrets.OpenAIAPIKey.Reveal() != "local-secret" || cfg.OpenAI.StructuredOutput != "json_schema" || !cfg.OpenAI.StripThinking {
+		t.Fatalf("openai = %+v", cfg.OpenAI)
+	}
+	if got := cfg.RoomModelChoices(); strings.Join(got, ",") != "llama3.1:8b,qwen2.5:32b" {
+		t.Fatalf("choices = %v", got)
+	}
+	if !cfg.RoomModelAllowed("qwen2.5:32b") || cfg.RoomModelAllowed("claude-sonnet-5-5") || cfg.RoomModelAllowed("mistral") {
+		t.Fatal("room model allowlist not enforced")
+	}
+
+	// The Anthropic provider accepts any Claude model ID and nothing else.
+	d := Defaults()
+	if d.LLM().Provider != ProviderAnthropic || d.LLM().Model != "claude-sonnet-5-5" || !d.RoomModelAllowed("claude-opus-5-5") || d.RoomModelAllowed("llama3.1") {
+		t.Fatalf("anthropic defaults: %+v", d.LLM())
 	}
 }

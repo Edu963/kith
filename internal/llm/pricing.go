@@ -64,3 +64,22 @@ func (p *Pricer) CostMicros(model string, u Usage) int64 {
 		float64(u.CacheWriteTokens)*price.CacheWritePerMTok
 	return int64(math.Ceil(micros))
 }
+
+// NewLocalPricer prices only the models listed in overrides; every other
+// model costs nothing. Used for self-hosted, OpenAI-compatible backends,
+// where per-token prices don't apply (use token budgets instead).
+func NewLocalPricer(overrides map[string]config.ModelPrice) *Pricer {
+	p := &Pricer{table: map[string]config.ModelPrice{}}
+	for k, v := range overrides {
+		p.table[k] = v
+	}
+	return p
+}
+
+// PricerFor returns the pricer for the configured provider.
+func PricerFor(cfg *config.Config) *Pricer {
+	if cfg.Provider == config.ProviderOpenAI {
+		return NewLocalPricer(cfg.OpenAI.Pricing)
+	}
+	return NewPricer(cfg.Anthropic.Pricing)
+}

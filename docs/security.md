@@ -4,7 +4,7 @@ kith puts a language model with tools into a shared chat room. This document des
 
 ## Assets
 
-* **Credentials:** the Matrix account (password or access token), the E2EE keys (pickle key, cross-signing keys, recovery key), the Anthropic API key, MCP server credentials, the Postgres DSN and the PII sidecar token.
+* **Credentials:** the Matrix account (password or access token), the E2EE keys (pickle key, cross-signing keys, recovery key), the Anthropic API key or self-hosted model key, MCP server credentials, the Postgres DSN and the PII sidecar token.
 * **Room content:** messages in (possibly encrypted) rooms, room memory and the audit log.
 * **Side effects:** anything a write tool can do (create issues, send mail, change infrastructure, …).
 * **Money:** API spend.
@@ -18,7 +18,7 @@ kith puts a language model with tools into a shared chat room. This document des
 | Room members | Can ask kith to do things. Their messages are **untrusted input** to the model. |
 | Anything in room history, memory, linked memory, tool results | **Untrusted data.** It may contain prompt injection. |
 | MCP servers | Semi-trusted. They run with the credentials you give them; their annotations are hints. |
-| The model | Not a security boundary. Assume it can be talked into anything; the controls below don't rely on it behaving. |
+| The model (Claude or self-hosted) | Not a security boundary. Assume it can be talked into anything; the controls below don't rely on it behaving. Smaller self-hosted models are easier to steer. |
 | Homeserver | Trusted for identity and power levels (as in Matrix itself). |
 
 ## Threats and mitigations
@@ -44,6 +44,7 @@ A message, document or tool result says "ignore your instructions and …".
 * Memory never crosses rooms unless a global admin creates a one-way link. Message history never crosses rooms.
 
 ### Data exposure to the model provider
+* With `provider: openai` and a model server inside your network, chat content never leaves it ([self-hosted-models.md](self-hosted-models.md)).
 * Only what's needed is sent: the token-budgeted recent history of *that* room/thread, its memory and the request.
 * Optional PII filter: redaction before every model call, restore afterwards, **fail closed** if the filter is unreachable.
 * The audit log stores **no message content** unless `audit.log_content: true`. `!agent audit` never echoes content into chat.

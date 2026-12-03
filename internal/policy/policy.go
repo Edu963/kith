@@ -9,10 +9,12 @@ import (
 
 // Model is the model used for tasks in the room.
 func Model(cfg *config.Config, rc store.RoomConfig) string {
-	if rc.Model != "" {
+	// A room override that doesn't fit the active provider (e.g. a Claude
+	// model left over after switching to a local server) is ignored.
+	if rc.Model != "" && cfg.RoomModelAllowed(rc.Model) {
 		return rc.Model
 	}
-	return cfg.Anthropic.Model
+	return cfg.LLM().Model
 }
 
 // ApprovalLevel is the power level needed to approve write tools in the room.

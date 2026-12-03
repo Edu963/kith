@@ -96,7 +96,7 @@ func New(d Deps) *Runner {
 		d.Metrics = observability.NewMetrics()
 	}
 	if d.Pricer == nil {
-		d.Pricer = llm.NewPricer(d.Cfg.Anthropic.Pricing)
+		d.Pricer = llm.PricerFor(d.Cfg)
 	}
 	return &Runner{d: d, sem: make(chan struct{}, d.Cfg.Agent.MaxConcurrentTasks)}
 }
@@ -122,6 +122,8 @@ type taskState struct {
 	// restore maps model-space text (possibly PII-redacted) back to real text.
 	restore func(string) string
 	pii     *pii.Session
+	// checklist is whether update_checklist was offered to the model.
+	checklist bool
 }
 
 func newTaskID() string {
@@ -184,6 +186,8 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 		roomTools = r.d.Tools.ForRoom(roomCfg.AllowedTools)
 	}
 	in.HasTools = len(roomTools) > 0
+	offerChecklist := cfg.OfferChecklist(in.HasTools)
+	in.NoChecklist = !offerChecklist
 	built := prompt.Build(in)
 	log.Debug("prompt built", "history_included", built.Included, "history_dropped", built.Dropped)
 
@@ -201,7 +205,11 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 		restore: func(s string) string { return session.Restore(ctx, s) },
 	}
 	reply.transform = st.restore
-	llmTools := []llm.Tool{checklistToolDef()}
+	var llmTools []llm.Tool
+	if offerChecklist {
+		llmTools = append(llmTools, checklistToolDef())
+	}
+	st.checklist = offerChecklist
 	for _, rt := range roomTools {
 		st.tools[rt.ModelName] = rt
 		llmTools = append(llmTools, llm.Tool{Name: rt.ModelName, Description: describeTool(rt), InputSchema: rt.InputSchema})
@@ -220,7 +228,7 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 		reply.newTurn()
 		resp, err := r.d.LLM.Stream(ctx, llm.Request{
 			Model: model, System: built.System, Messages: messages, Tools: llmTools,
-			MaxTokens: cfg.Anthropic.MaxTokens, Effort: cfg.Anthropic.Effort, Fallback: true, Purpose: purposeFor(t.Trigger),
+			MaxTokens: cfg.LLM().MaxTokens, Effort: cfg.LLM().Effort, Fallback: true, Purpose: purposeFor(t.Trigger),
 		}, reply.onText)
 		if err != nil {
 			r.d.Metrics.ModelCalls.WithLabelValues(model, "error").Inc()
@@ -370,6 +378,9 @@ func (r *Runner) audit(ctx context.Context, ev store.AuditEvent) {
 func (r *Runner) execTool(ctx context.Context, st *taskState, u llm.Block) llm.Block {
 	switch u.ToolName {
 	case ChecklistTool:
+		if !st.checklist {
+			return toolError(u, "update_checklist is not available here; just answer.")
+		}
 		return r.runChecklistTool(ctx, st, u)
 	}
 	if t, ok := st.tools[u.ToolName]; ok {
@@ -420,6 +431,14 @@ func (r *Runner) record(ctx context.Context, t Task, taskID string, resp *llm.Re
 	return cost
 }
 
+// poweredBy is how the system prompt names the model behind the bot.
+func poweredBy(cfg *config.Config, model string) string {
+	if cfg.Provider == config.ProviderOpenAI {
+		return "`" + model + "`, a model your organisation hosts itself"
+	}
+	return "Claude"
+}
+
 // gather collects memory and history for the prompt.
 func (r *Runner) gather(ctx context.Context, t Task, roomCfg store.RoomConfig) prompt.Input {
 	cfg := r.d.Cfg
@@ -429,6 +448,7 @@ func (r *Runner) gather(ctx context.Context, t Task, roomCfg store.RoomConfig) p
 		Request: t.Text, Now: time.Now(),
 		HistoryBudget: cfg.Agent.HistoryTokenBudget, MemoryBudget: cfg.Agent.MemoryTokenBudget,
 		OperatorInstructions: r.d.OperatorInstructions, RoomInstructions: roomCfg.SystemAddendum,
+		PoweredBy: poweredBy(cfg, policy.Model(cfg, roomCfg)),
 	}
 	if items, err := r.d.Store.ListMemory(ctx, string(t.RoomID)); err == nil {
 		in.Memory = items

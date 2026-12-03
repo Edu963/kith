@@ -53,16 +53,29 @@ Status of each milestone. "Tested" lists what is covered by automated tests.
 * Verified locally: `make run` against the dev Synapse (login, cross-signing bootstrap, `/readyz` ready, `kith healthcheck` exit 0); Element Web serves its config; `make image` builds (34 MB); race tests clean; Postgres store tests green.
 * Not verified: `goreleaser check` (the local sandbox blocked downloading goreleaser; the config follows the v2 schema and runs only on tags); the release and CI workflows have not run on GitHub (no remote configured).
 
+## M10: bring your own model ✅
+* Requested after handoff: run kith on a self-hosted model as well as Claude.
+* Done: `provider: anthropic | openai`. The `openai` provider is a new `llm.OpenAI` client for any OpenAI-compatible Chat Completions server (Ollama, vLLM, LM Studio, llama.cpp, LocalAI, LiteLLM). It covers streaming, function tools, `response_format` structured output (with `json_object` and prompt-only fallbacks), usage, lenient error parsing and the shared retry helper. Also: an optional `KITH_OPENAI_API_KEY`; a per-room model allowlist (`openai.allowed_models`; a leftover override for the wrong provider is ignored); a local pricer ($0 unless priced) with a startup warning about USD caps; and a system prompt that names the self-hosted model instead of claiming Claude. ADR 0017 and `docs/self-hosted-models.md`.
+* Found by running kith on Ollama + Llama 3.1 8B, then fixed:
+  * Tool calls written as JSON text were posted to the room. Such answers are now held back and turned into real tool calls.
+  * The model "called" the checklist tool, or invented tools, for a simple question. New `openai.checklist_tool: with_tools` default, and tools that weren't offered are rejected.
+  * Answers wrapped in fences or prose. Lenient JSON decoding for memory and the ambient gate, now used by both providers.
+  * `<think>` reasoning shown in answers. Now stripped, even when a tag is split across chunks.
+* Also fixed: a **pre-existing flaky bug** in the PII session (about 1 run in 10). When the filter gave one value two placeholders, the surviving one depended on Go map order, so a placeholder could fail to restore. The merge is now deterministic, by first appearance, with a regression test.
+* Tests: fakeapi now also speaks the OpenAI format, so the same scripts drive both clients. New unit tests cover the client (streaming, tool round trip, structured modes, retries, error shapes, think filter, text tool calls, cut-off streams) and config/commands. The new integration test `TestSelfHostedModel` runs the full path: tools, approval, memory, per-room model. **Live, against a real local model** (Ollama, llama3.1 8B, CPU): `TestOpenAILive` (streaming, tool call round trip, JSON) and `TestSelfHostedModelLive` (encrypted room, threaded answer, memory update, usage). Both are opt-in through env vars and skipped in CI.
+* Repo pushed to GitHub as **private** (`Edu963/kith`).
+
 ---
 
 # Handoff
 
 ## What works
-Everything in the spec, M0 to M9. No milestone is blocked.
+Everything in the spec, M0 to M10 (M10, bring your own model, was added after the first handoff). No milestone is blocked.
 
 | Area | State |
 |---|---|
 | Matrix | Mentions, DMs, thread replies, edits, reactions; E2EE (pure-Go goolm) with cross-signing bootstrap and recovery key; restart-safe; invite policy; reconnect with backoff; 429 handling |
+| Models | **Claude** or **your own model** (any OpenAI-compatible server: Ollama, vLLM, LM Studio, llama.cpp, LiteLLM); small-model safeguards; per-room model allowlist |
 | Claude | Official Go SDK v2 (beta Messages API), streaming, kith-level retries with backoff and `Retry-After`, server-side refusal fallback, prompt caching, per-room model, user-facing failure messages |
 | Prompting | Stable cached system prompt; memory and history token-budgeted and wrapped in nonce-tagged untrusted blocks |
 | UX | Live checklist (☐ ⏳ ✅ ❌), throttled streaming edits, notices for commands |
@@ -81,13 +94,16 @@ Tests: 14 end-to-end integration tests against a real Synapse with real encrypte
 make dev-up && make dev-users          # Synapse :8008, Element :8080, users alice/bob/kith
 export ANTHROPIC_API_KEY=sk-ant-...     # real key
 make run                                # kith with dev/kith.dev.yaml
+# …or on your own model instead of Claude:
+# KITH_PROVIDER=openai KITH_OPENAI_BASE_URL=http://localhost:11434/v1 KITH_OPENAI_MODEL=llama3.1 make run
 # open http://localhost:8080, log in as alice / alice-dev-password,
 # create a room, invite @kith:localhost, send "@kith hello" and "!agent help".
 ```
 
-## Top 5 next steps
-1. **Smoke-test against the real Claude API.** Every test uses the fake Messages API, so no request in this repo has hit the live API. With a real key, run one conversation per feature (tool use, structured output for memory and the ambient gate, the refusal-fallback beta header, effort) and check the built-in pricing table against current prices.
-2. **Push to GitHub and let CI run.** Then enable private vulnerability reporting (SECURITY.md relies on it) and, when happy, have a human cut `v0.1.0` (the release workflow publishes a *draft* release and the GHCR image).
+## Top next steps
+1. **Smoke-test against the real Claude API.** Every Claude test uses the fake Messages API, so no request in this repo has hit the live API. (The self-hosted path *has* been tested live against Ollama.) With a real key, run one conversation per feature (tool use, structured output for memory and the ambient gate, the refusal-fallback beta header, effort) and check the built-in pricing table against current prices.
+2. **Let CI run on GitHub** (the repo is pushed, private). Enable private vulnerability reporting (SECURITY.md relies on it) and, when happy, have a human cut `v0.1.0` (the release workflow publishes a *draft* release and the GHCR image).
 3. **Run the whole bot on Postgres end to end.** The store is contract-tested on Postgres, but the integration suite runs the bot on SQLite. Also consider putting the mautrix crypto tables in their own Postgres schema.
 4. **Durable history and long threads.** The history cache is in memory and backfilled once per room. Persisting it (or summarising long threads) would give better context after restarts.
-5. **Approval and verification UX.** Per-tool auto-approve rules and "approve for the rest of this task" for trusted read-modify tools; interactive SAS verification of the bot device from Element, beyond recovery-key self-verification.
+5. **Self-hosted model at your organisation.** Try kith with the models your server actually runs, with tools enabled, on GPU hardware, and tune `checklist_tool`, history budgets and the context window ([docs/self-hosted-models.md](docs/self-hosted-models.md)).
+6. **Approval and verification UX.** Per-tool auto-approve rules and "approve for the rest of this task" for trusted read-modify tools; interactive SAS verification of the bot device from Element, beyond recovery-key self-verification.

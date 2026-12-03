@@ -50,6 +50,8 @@ type Input struct {
 	MemoryBudget  int       // tokens for memory
 
 	OperatorInstructions string // from agent.system_prompt_file
+	PoweredBy            string // "Claude" or the self-hosted model name; "" omits it
+	NoChecklist          bool   // the update_checklist tool is not offered
 	RoomInstructions     string // room addendum set by admins
 	HasTools             bool
 }
@@ -84,7 +86,7 @@ func Build(in Input) Built {
 
 // BuildWithNonce is Build with a fixed nonce (tests).
 func BuildWithNonce(in Input, nonce string) Built {
-	out := Built{Nonce: nonce, System: SystemPrompt(in.BotName, in.HasTools, in.OperatorInstructions)}
+	out := Built{Nonce: nonce, System: SystemPrompt(in.BotName, in.HasTools, !in.NoChecklist, in.OperatorInstructions, in.PoweredBy)}
 	clean := func(s string) string { return Sanitize(s, nonce) }
 
 	var b strings.Builder

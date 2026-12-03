@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"math/rand/v2"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
@@ -68,49 +66,10 @@ func (a *Anthropic) Stream(ctx context.Context, req Request, onText func(string)
 	if err != nil {
 		return nil, err
 	}
-	var lastErr error
-	for attempt := 0; attempt <= a.opts.MaxRetries; attempt++ {
-		emitted := false
-		wrapped := func(d string) {
-			emitted = true
-			if onText != nil {
-				onText(d)
-			}
-		}
-		resp, err := a.streamOnce(ctx, params, wrapped)
-		if err == nil {
-			return resp, nil
-		}
-		lastErr = err
-		if emitted || !IsRetryable(err) || attempt == a.opts.MaxRetries || ctx.Err() != nil {
-			break
-		}
-		delay := a.backoff(attempt, err)
-		a.opts.Log.Warn("model call failed; retrying", "attempt", attempt+1, "retry_in", delay.String(), "err", err)
-		select {
-		case <-ctx.Done():
-			return nil, errors.Join(lastErr, ctx.Err())
-		case <-time.After(delay):
-		}
-	}
-	return nil, lastErr
-}
-
-type retryAfterError struct {
-	error
-	after time.Duration
-}
-
-func (e *retryAfterError) Unwrap() error { return e.error }
-
-func (a *Anthropic) backoff(attempt int, err error) time.Duration {
-	var ra *retryAfterError
-	if errors.As(err, &ra) && ra.after > 0 {
-		return min(ra.after, 2*time.Minute)
-	}
-	d := a.opts.BaseBackoff << attempt
-	jitter := time.Duration(rand.Int64N(int64(d)/4 + 1)) //nolint:gosec // jitter, not security
-	return min(d+jitter, 60*time.Second)
+	return withRetry(ctx, retryPolicy{max: a.opts.MaxRetries, base: a.opts.BaseBackoff, log: a.opts.Log}, onText,
+		func(ctx context.Context, emit func(string)) (*Response, error) {
+			return a.streamOnce(ctx, params, emit)
+		})
 }
 
 func (a *Anthropic) streamOnce(ctx context.Context, params anthropic.BetaMessageNewParams, onText func(string)) (*Response, error) {
@@ -149,11 +108,7 @@ func convertError(err error) error {
 		out.Message = http.StatusText(apiErr.StatusCode)
 	}
 	if apiErr.Response != nil {
-		if s := apiErr.Response.Header.Get("Retry-After"); s != "" {
-			if secs, perr := strconv.Atoi(s); perr == nil {
-				return &retryAfterError{error: out, after: time.Duration(secs) * time.Second}
-			}
-		}
+		return withRetryAfter(out, apiErr.Response.Header)
 	}
 	return out
 }

@@ -23,7 +23,8 @@ Secrets are **only** read from the environment, or from a file named by `NAME_FI
 | `KITH_MATRIX_ACCESS_TOKEN` | one of the two | Alternative login; cross-signing bootstrap then needs an existing recovery key. |
 | `KITH_PICKLE_KEY` | with E2EE | Encrypts the bot's Olm/Megolm keys at rest. Changing it makes the stored keys unreadable. |
 | `KITH_RECOVERY_KEY` | recommended | Recovery key printed into `recovery-key.txt` on first start; lets a new deployment verify itself. |
-| `ANTHROPIC_API_KEY` | yes | Claude API key. |
+| `ANTHROPIC_API_KEY` | with `provider: anthropic` | Claude API key. |
+| `KITH_OPENAI_API_KEY` | no | Key for your own model server (`provider: openai`), sent as a bearer token. |
 | `KITH_POSTGRES_DSN` | with Postgres | e.g. `postgres://kith:…@db:5432/kith?sslmode=require` |
 | `KITH_PII_TOKEN` | no | Bearer token sent to the PII sidecar. |
 
@@ -57,6 +58,10 @@ Secrets are **only** read from the environment, or from a file named by `NAME_FI
 
 `driver: sqlite` (default; `sqlite_path` defaults to `<data_dir>/kith.db`) or `postgres` (DSN from `KITH_POSTGRES_DSN`). The E2EE key store lives in a separate database (`<data_dir>/matrix.db`, or a separate schema in Postgres) and is never mixed with kith's own data.
 
+### `provider`
+
+`anthropic` (default) uses Claude through the Anthropic API. `openai` uses your own model server: anything that speaks the OpenAI-compatible Chat Completions API. See below and [self-hosted-models.md](self-hosted-models.md).
+
 ### `anthropic`
 
 | Key | Default | Notes |
@@ -70,6 +75,25 @@ Secrets are **only** read from the environment, or from a file named by `NAME_FI
 | `refusal_fallback` | `true` | Server-side fallback when the main model declines (beta) |
 | `base_url` | API default | For gateways/proxies |
 | `pricing` | built-in table | USD per million tokens (`input_per_mtok`, `output_per_mtok`, `cache_read_per_mtok`, `cache_write_per_mtok`). Unknown models are costed at the most expensive known rate, so budgets err on the safe side. |
+
+<a id="provider-and-openai-bring-your-own-model"></a>
+### `openai`: bring your own model
+
+Used when `provider: openai`. Works with Ollama, vLLM, LM Studio, llama.cpp, LocalAI and gateways such as LiteLLM. Server-specific notes and model advice are in [self-hosted-models.md](self-hosted-models.md).
+
+| Key | Default | Notes |
+|---|---|---|
+| `base_url` | — | Including the version prefix, e.g. `http://localhost:11434/v1` |
+| `model` | — | Default model for tasks |
+| `cheap_model` | `model` | Memory updates and the ambient gate |
+| `allowed_models` | `[]` | Extra models room admins may pick. `model` and `cheap_model` are always allowed; nothing else is. |
+| `max_tokens` | `4096` | Output limit per model turn |
+| `max_retries` | `2` | Same retry rules as the Claude client |
+| `request_timeout` | `10m` | Per streamed attempt |
+| `structured_output` | `json_schema` | How JSON answers are requested: `json_schema` (response_format with a schema), `json_object`, or `prompt` (schema in the instructions only) |
+| `strip_thinking` | `true` | Remove `<think>…</think>` reasoning from answers |
+| `checklist_tool` | `with_tools` | Offer the live-checklist tool `always`, only in rooms `with_tools`, or `never` |
+| `pricing` | `{}` | USD per million tokens. Unpriced models cost $0, so use `daily_tokens` budgets. |
 
 ### `agent`
 

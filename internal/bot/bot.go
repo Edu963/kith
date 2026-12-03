@@ -101,19 +101,8 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		}
 		operator = string(raw)
 	}
-	b.pricer = llm.NewPricer(cfg.Anthropic.Pricing)
-	for _, m := range []string{cfg.Anthropic.Model, cfg.Anthropic.CheapModel} {
-		if !b.pricer.Known(m) {
-			log.Warn("no price known for model; costs are estimated at the most expensive known rate — set anthropic.pricing", "model", m)
-		}
-	}
-	b.llm = llm.NewAnthropic(llm.AnthropicOptions{
-		APIKey: cfg.Secrets.AnthropicAPIKey, BaseURL: cfg.Anthropic.BaseURL, MaxRetries: cfg.Anthropic.MaxRetries,
-		RefusalFallback: cfg.Anthropic.RefusalFallback, RequestTimeout: cfg.Anthropic.RequestTimeout, Log: log.With("component", "llm"),
-	})
-	if cfg.Secrets.AnthropicAPIKey.Empty() {
-		log.Warn("ANTHROPIC_API_KEY is not set; model calls will fail unless the SDK finds other credentials")
-	}
+	b.pricer = llm.PricerFor(cfg)
+	b.llm = newModelClient(cfg, b.pricer, log)
 
 	mdb, dialect, err := b.openMatrixDB(ctx)
 	if err != nil {
@@ -153,7 +142,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	}
 	oneShot := &pii.Client{Inner: b.llm, Filter: filter, OnError: func() { b.metrics.PIIFilterErrors.Inc() }}
 	mem := &memory.Updater{
-		LLM: oneShot, Store: st, Model: cfg.Anthropic.CheapModel, Effort: cfg.Anthropic.CheapEffort,
+		LLM: oneShot, Store: st, Model: cfg.LLM().CheapModel, Effort: cfg.LLM().CheapEffort,
 		MaxItems: cfg.Agent.MemoryMaxItems, Log: log.With("component", "memory"),
 	}
 	b.tools = tools.New(cfg.Tools, version, log.With("component", "tools"))

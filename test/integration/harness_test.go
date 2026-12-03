@@ -287,6 +287,8 @@ func (e *env) startBotAs(t *testing.T, acct botAccount, mutate func(*config.Conf
 	api := fakeapi.New()
 	t.Cleanup(api.Close)
 	cfg.Anthropic.BaseURL = api.URL
+	// Same fake, OpenAI-compatible format; used when a test selects provider openai.
+	cfg.OpenAI.BaseURL = api.URL + "/v1"
 	cfg.Agent.StreamEditInterval = 300 * time.Millisecond
 	if mutate != nil {
 		mutate(&cfg)

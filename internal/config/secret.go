@@ -54,6 +54,7 @@ var secretSpecs = []struct {
 	{"KITH_PICKLE_KEY", func(s *Secrets, v Secret) { s.PickleKey = v }},
 	{"KITH_RECOVERY_KEY", func(s *Secrets, v Secret) { s.RecoveryKey = v }},
 	{"ANTHROPIC_API_KEY", func(s *Secrets, v Secret) { s.AnthropicAPIKey = v }},
+	{"KITH_OPENAI_API_KEY", func(s *Secrets, v Secret) { s.OpenAIAPIKey = v }},
 	{"KITH_POSTGRES_DSN", func(s *Secrets, v Secret) { s.PostgresDSN = v }},
 	{"KITH_PII_TOKEN", func(s *Secrets, v Secret) { s.PIIToken = v }},
 }

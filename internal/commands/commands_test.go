@@ -12,6 +12,7 @@ import (
 
 	"github.com/Edu963/kith/internal/config"
 	"github.com/Edu963/kith/internal/matrix"
+	"github.com/Edu963/kith/internal/policy"
 	"github.com/Edu963/kith/internal/store"
 	"github.com/Edu963/kith/internal/store/sqlstore"
 	"github.com/Edu963/kith/internal/testutil/fakechat"
@@ -316,4 +317,21 @@ func TestScheduleCommand(t *testing.T) {
 		t.Fatalf("removed: %v", fs.removed)
 	}
 	expect(t, h.run("@admin:x", "!agent schedule 0 9 * * 1-5 five bare fields work"), "#3")
+}
+
+func TestConfigModelWithSelfHostedProvider(t *testing.T) {
+	h := newH(t)
+	h.r.Cfg.Provider = config.ProviderOpenAI
+	h.r.Cfg.OpenAI.Model = "llama3.1:8b"
+	h.r.Cfg.OpenAI.AllowedModels = []string{"qwen2.5:32b"}
+	expect(t, h.run("@admin:x", "!agent config"), "`llama3.1:8b`", "Available here: `llama3.1:8b`, `qwen2.5:32b`")
+	expect(t, h.run("@admin:x", "!agent config model claude-opus-5-5"), "isn't one of the models", "`qwen2.5:32b`")
+	expect(t, h.run("@admin:x", "!agent config model qwen2.5:32b"), "Model for this room: `qwen2.5:32b`")
+
+	// A leftover override that the provider can't serve falls back to the default.
+	rc, _ := h.r.RoomConfig(context.Background(), room)
+	rc.Model = "claude-opus-5-5"
+	if got := policy.Model(h.r.Cfg, rc); got != "llama3.1:8b" {
+		t.Fatalf("leftover override used: %q", got)
+	}
 }

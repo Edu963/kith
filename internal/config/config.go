@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,13 +23,18 @@ import (
 
 // Config is the full kith configuration.
 type Config struct {
-	Log         Log         `yaml:"log"`
-	DataDir     string      `yaml:"data_dir"`
-	Admins      []string    `yaml:"admins"`
-	HTTP        HTTP        `yaml:"http"`
-	Matrix      Matrix      `yaml:"matrix"`
-	Storage     Storage     `yaml:"storage"`
+	Log     Log      `yaml:"log"`
+	DataDir string   `yaml:"data_dir"`
+	Admins  []string `yaml:"admins"`
+	HTTP    HTTP     `yaml:"http"`
+	Matrix  Matrix   `yaml:"matrix"`
+	Storage Storage  `yaml:"storage"`
+	// Provider selects the model backend: "anthropic" (default) or "openai"
+	// (any OpenAI-compatible server: Ollama, vLLM, LM Studio, llama.cpp,
+	// LocalAI, LiteLLM, company gateways).
+	Provider    string      `yaml:"provider"`
 	Anthropic   Anthropic   `yaml:"anthropic"`
+	OpenAI      OpenAI      `yaml:"openai"`
 	Agent       Agent       `yaml:"agent"`
 	Permissions Permissions `yaml:"permissions"`
 	Tools       Tools       `yaml:"tools"`
@@ -88,6 +95,111 @@ type ModelPrice struct {
 	CacheReadPerMTok  float64 `yaml:"cache_read_per_mtok"`
 	CacheWritePerMTok float64 `yaml:"cache_write_per_mtok"`
 }
+
+// OpenAI configures an OpenAI-compatible Chat Completions backend ("bring
+// your own model"). The API key, if the server needs one, comes from
+// KITH_OPENAI_API_KEY.
+type OpenAI struct {
+	BaseURL        string        `yaml:"base_url"` // e.g. http://localhost:11434/v1
+	Model          string        `yaml:"model"`
+	CheapModel     string        `yaml:"cheap_model"` // default: model
+	MaxTokens      int64         `yaml:"max_tokens"`
+	MaxRetries     int           `yaml:"max_retries"`
+	RequestTimeout time.Duration `yaml:"request_timeout"`
+	// StructuredOutput is how JSON answers are requested: json_schema
+	// (response_format with a schema), json_object, or prompt (schema in the
+	// instructions only, for servers without response_format support).
+	StructuredOutput string `yaml:"structured_output"`
+	// StripThinking hides <think>…</think> reasoning that some local models
+	// emit inline.
+	StripThinking bool `yaml:"strip_thinking"`
+	// AllowedModels are extra models room admins may pick with
+	// `!agent config model`; model and cheap_model are always allowed.
+	AllowedModels []string `yaml:"allowed_models"`
+	// ChecklistTool controls when the live-checklist tool is offered:
+	// always, with_tools (only in rooms with MCP tools enabled) or never.
+	// Small models tend to call any tool they are given, even for a simple
+	// question, so the default offers it only where tools are in play.
+	ChecklistTool string `yaml:"checklist_tool"`
+	// Pricing is optional (USD per million tokens). Unpriced models cost $0,
+	// so use token budgets with self-hosted models.
+	Pricing map[string]ModelPrice `yaml:"pricing"`
+}
+
+// ModelSettings is the resolved view of the active provider's settings.
+type ModelSettings struct {
+	Provider    string
+	Model       string
+	CheapModel  string
+	Effort      string
+	CheapEffort string
+	MaxTokens   int64
+	Pricing     map[string]ModelPrice
+}
+
+// LLM returns the settings of the configured provider.
+func (c *Config) LLM() ModelSettings {
+	if c.Provider == ProviderOpenAI {
+		cheap := c.OpenAI.CheapModel
+		if cheap == "" {
+			cheap = c.OpenAI.Model
+		}
+		return ModelSettings{Provider: ProviderOpenAI, Model: c.OpenAI.Model, CheapModel: cheap, MaxTokens: c.OpenAI.MaxTokens, Pricing: c.OpenAI.Pricing}
+	}
+	return ModelSettings{
+		Provider: ProviderAnthropic, Model: c.Anthropic.Model, CheapModel: c.Anthropic.CheapModel,
+		Effort: c.Anthropic.Effort, CheapEffort: c.Anthropic.CheapEffort, MaxTokens: c.Anthropic.MaxTokens, Pricing: c.Anthropic.Pricing,
+	}
+}
+
+// OfferChecklist reports whether the live-checklist tool is offered for a
+// task, given whether the room has MCP tools enabled.
+func (c *Config) OfferChecklist(roomHasTools bool) bool {
+	if c.Provider != ProviderOpenAI {
+		return true
+	}
+	switch c.OpenAI.ChecklistTool {
+	case "never":
+		return false
+	case "with_tools":
+		return roomHasTools
+	}
+	return true
+}
+
+// claudeModelRe matches Claude model IDs.
+var claudeModelRe = regexp.MustCompile(`^claude-[a-z0-9][a-z0-9.\-]{1,60}$`)
+
+// RoomModelAllowed reports whether a room may use model with the active
+// provider: any Claude model ID with Anthropic; with an OpenAI-compatible
+// server, only the configured models (operators decide what is served).
+func (c *Config) RoomModelAllowed(model string) bool {
+	if c.Provider != ProviderOpenAI {
+		return claudeModelRe.MatchString(model)
+	}
+	return slices.Contains(c.RoomModelChoices(), model)
+}
+
+// RoomModelChoices lists the models rooms may pick with an OpenAI-compatible
+// provider (nil with Anthropic, where any Claude model is allowed).
+func (c *Config) RoomModelChoices() []string {
+	if c.Provider != ProviderOpenAI {
+		return nil
+	}
+	var out []string
+	for _, m := range append([]string{c.OpenAI.Model, c.OpenAI.CheapModel}, c.OpenAI.AllowedModels...) {
+		if m != "" && !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// Providers.
+const (
+	ProviderAnthropic = "anthropic"
+	ProviderOpenAI    = "openai"
+)
 
 // Anthropic configures the model provider.
 type Anthropic struct {
@@ -203,6 +315,7 @@ type Secrets struct {
 	PickleKey         Secret
 	RecoveryKey       Secret
 	AnthropicAPIKey   Secret
+	OpenAIAPIKey      Secret
 	PostgresDSN       Secret
 	PIIToken          Secret
 }
@@ -224,7 +337,12 @@ func Defaults() Config {
 				ShareKeysMinTrust:     "unverified",
 			},
 		},
-		Storage: Storage{Driver: "sqlite"},
+		Storage:  Storage{Driver: "sqlite"},
+		Provider: ProviderAnthropic,
+		OpenAI: OpenAI{
+			MaxTokens: 4096, MaxRetries: 2, RequestTimeout: 10 * time.Minute,
+			StructuredOutput: "json_schema", StripThinking: true, ChecklistTool: "with_tools",
+		},
 		Anthropic: Anthropic{
 			Model:           "claude-sonnet-5-5",
 			CheapModel:      "claude-haiku-5-5",
@@ -369,6 +487,34 @@ func (c *Config) Validate() error {
 		}
 	default:
 		add("storage.driver must be sqlite or postgres")
+	}
+	switch c.Provider {
+	case ProviderAnthropic:
+	case ProviderOpenAI:
+		if u, err := url.Parse(c.OpenAI.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			add("openai.base_url must be an http(s) URL when provider is openai (e.g. http://localhost:11434/v1)")
+		}
+		if c.OpenAI.Model == "" {
+			add("openai.model is required when provider is openai")
+		}
+		if c.OpenAI.MaxTokens < 256 {
+			add("openai.max_tokens must be at least 256")
+		}
+		if c.OpenAI.MaxRetries < 0 {
+			add("openai.max_retries must be >= 0")
+		}
+		switch c.OpenAI.ChecklistTool {
+		case "always", "with_tools", "never":
+		default:
+			add("openai.checklist_tool must be always, with_tools or never")
+		}
+		switch c.OpenAI.StructuredOutput {
+		case "json_schema", "json_object", "prompt":
+		default:
+			add("openai.structured_output must be json_schema, json_object or prompt")
+		}
+	default:
+		add("provider must be anthropic or openai")
 	}
 	if c.Anthropic.Model == "" || c.Anthropic.CheapModel == "" {
 		add("anthropic.model and anthropic.cheap_model are required")
