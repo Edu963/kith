@@ -4,7 +4,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/github/go-mod/go-version/Edu963/kith)](go.mod)
 
-**A self-hosted AI teammate for Matrix and Element, powered by Claude.**
+**A self-hosted AI teammate for Matrix and Element.**
 
 kith joins your rooms as one shared teammate. @-mention it (or DM it) and it answers in a thread, showing a live checklist while it works. It remembers each room's context, uses your MCP tools (asking a person to approve anything that changes something) and stays within the spend limits you set. Encrypted rooms work, with cross-signing.
 
