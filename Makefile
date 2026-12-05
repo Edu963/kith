@@ -10,7 +10,7 @@ TAGS := goolm
 
 export CGO_ENABLED := 0
 
-.PHONY: all build test test-race lint integration dev-up dev-down dev-users run image clean cover
+.PHONY: all build test test-race lint integration dev-up dev-stop dev-reset dev-down dev-users run image clean cover
 
 all: lint test build
 
@@ -29,11 +29,24 @@ cover:
 lint:
 	$(GOLANGCI_LINT) run ./...
 
+# Starts the local chat server (Synapse, :8008) and the chat app (Element Web, :8080).
 dev-up:
-	$(COMPOSE) up -d --wait synapse
+	$(COMPOSE) up -d --wait synapse element
 
-dev-down:
+# Stops the dev stack and keeps everything (users, rooms, kith's keys).
+dev-stop:
+	-pkill -x kith
+	$(COMPOSE) stop
+
+# Deletes the dev stack's data AND kith's local data (./data), for a clean start.
+# kith's saved encryption keys belong to the old chat server, so both go together.
+dev-reset:
+	-pkill -x kith
 	$(COMPOSE) down -v
+	rm -rf data
+
+# Kept for compatibility: same as dev-reset.
+dev-down: dev-reset
 
 # Creates @alice (admin, password alice-dev-password) and @kith (kith-dev-password).
 dev-users: dev-up

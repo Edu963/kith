@@ -7,7 +7,7 @@ Thanks for helping! Bug reports, docs fixes and code are all welcome.
 Requirements: Go 1.26+, Docker with Compose, and `golangci-lint` v2 (`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`).
 
 ```sh
-make dev-up            # Synapse (:8008) + Element Web (:8080)
+make dev-up            # Synapse (:8008) + Element Web (:8080); make dev-stop / make dev-reset to stop or wipe
 make lint test         # must pass before you open a PR
 make integration       # end-to-end tests against the dev Synapse (fake Claude API, no key needed)
 ```

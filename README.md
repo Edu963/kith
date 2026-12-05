@@ -63,7 +63,12 @@ Then:
 KITH_PROVIDER=openai KITH_OPENAI_BASE_URL=http://localhost:11434/v1 KITH_OPENAI_MODEL=llama3.1 make run
 ```
 
-On first start kith creates cross-signing keys and writes its **recovery key** to `data/recovery-key.txt`. In production, move it to your secret store and pass it as `KITH_RECOVERY_KEY`. Stop everything with `make dev-down`.
+On first start kith creates cross-signing keys and writes its **recovery key** to `data/recovery-key.txt`. In production, move it to your secret store and pass it as `KITH_RECOVERY_KEY`.
+
+Stop kith with `Ctrl+C`, then:
+
+* `make dev-stop` stops the chat server and Element but **keeps** the users, rooms and kith's memory. `make dev-up` and `make run` bring it all back.
+* `make dev-reset` **deletes** all of it (the chat server's data and kith's `data/` folder) for a clean start. Run `make dev-up && make dev-users` again afterwards.
 
 To run kith in a container too: `ANTHROPIC_API_KEY=... docker compose -f dev/docker-compose.yml --profile bot up -d --build`.
 
