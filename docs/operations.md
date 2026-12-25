@@ -194,5 +194,45 @@ bug; please report it with the log line.
 
 ## Verifying releases
 
-Instructions for checking release signatures, SBOMs and provenance are added
-with the first signed release.
+Every release is built by the `release` workflow from a tag, and signed with
+[cosign](https://docs.sigstore.dev/) "keyless": the signature is tied to that
+workflow's GitHub identity, not to a key someone could leak. Images also carry
+an SBOM and SLSA build provenance. You need `cosign` v2 or later.
+
+Set these once (replace the version):
+
+```sh
+VERSION=0.1.0
+IDENTITY='^https://github.com/Edu963/kith/\.github/workflows/release\.yml@refs/tags/v'
+ISSUER=https://token.actions.githubusercontent.com
+```
+
+**Container image**: checks the signature on the image digest:
+
+```sh
+cosign verify "ghcr.io/edu963/kith:${VERSION}" \
+  --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer "$ISSUER"
+```
+
+**Binaries**: download the archive, `checksums.txt`, `checksums.txt.sig` and
+`checksums.txt.pem` from the release, then:
+
+```sh
+cosign verify-blob checksums.txt \
+  --certificate checksums.txt.pem --signature checksums.txt.sig \
+  --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer "$ISSUER"
+sha256sum --ignore-missing -c checksums.txt
+```
+
+**SBOM and provenance** of the image:
+
+```sh
+docker buildx imagetools inspect "ghcr.io/edu963/kith:${VERSION}" --format '{{ json .SBOM }}'
+docker buildx imagetools inspect "ghcr.io/edu963/kith:${VERSION}" --format '{{ json .Provenance }}'
+```
+
+Each binary archive also has an SPDX SBOM (`*.sbom.json`) attached to the
+release.
+
+To pin exactly what you verified, deploy by digest
+(`ghcr.io/edu963/kith@sha256:...`, shown by `cosign verify`) instead of by tag.

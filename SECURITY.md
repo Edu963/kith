@@ -24,6 +24,10 @@ Prompt injection that only changes the *text* of an answer is a known limitation
 
 Out of scope: vulnerabilities in Synapse, Element, the MCP servers you connect, or the model provider. Please report those upstream.
 
+## Verifying releases
+
+Releases are signed with cosign (keyless) and ship SBOMs and build provenance. See [docs/operations.md](docs/operations.md#verifying-releases) for the commands.
+
 ## Supported versions
 
 Until 1.0, only the latest release receives security fixes.

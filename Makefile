@@ -10,7 +10,7 @@ TAGS := goolm
 
 export CGO_ENABLED := 0
 
-.PHONY: all build test test-race lint integration dev-up dev-stop dev-reset dev-down dev-users run image clean cover check-deploy check-workflows
+.PHONY: all build test test-race lint integration dev-up dev-stop dev-reset dev-down dev-users run image clean cover check-deploy check-workflows check-release
 
 all: lint test build
 
@@ -64,6 +64,7 @@ KUSTOMIZE_IMAGE   ?= registry.k8s.io/kustomize/kustomize:v5.8.3
 KUBECONFORM_IMAGE ?= ghcr.io/yannh/kubeconform:v0.8.0
 PROMETHEUS_IMAGE  ?= prom/prometheus:v3.17.0
 ACTIONLINT_IMAGE  ?= rhysd/actionlint:1.7.12
+GORELEASER_IMAGE  ?= goreleaser/goreleaser:v2.20.7
 DOCKER_RUN := docker run --rm -v $(CURDIR):/src:ro,z -w /src
 
 # Validates the deployment examples: Kubernetes manifests (schema, strict),
@@ -82,6 +83,10 @@ check-workflows:
 	$(DOCKER_RUN) $(ACTIONLINT_IMAGE) -color
 	@! grep -nE 'uses: [^ ]+@[^ ]+' .github/workflows/*.yml | grep -vE '@[0-9a-f]{40} # v[0-9]' \
 		|| { echo "unpinned actions above: pin to a full commit SHA with a # vX.Y.Z comment"; exit 1; }
+
+# Validates .goreleaser.yaml.
+check-release:
+	$(DOCKER_RUN) $(GORELEASER_IMAGE) check
 
 image:
 	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t kith:dev .

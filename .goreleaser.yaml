@@ -21,9 +21,27 @@ archives:
     files: [LICENSE, README.md, examples/kith.yaml]
 checksum:
   name_template: checksums.txt
+# One SPDX SBOM per archive (needs syft on PATH; the release workflow installs it).
+sboms:
+  - artifacts: archive
+# Keyless signature of checksums.txt with the workflow's GitHub OIDC identity
+# (needs cosign on PATH and id-token: write). Verifying the checksums file
+# covers every archive. See docs/operations.md#verifying-releases.
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    certificate: "${artifact}.pem"
+    signature: "${artifact}.sig"
+    args:
+      - sign-blob
+      - --yes
+      - --output-certificate=${certificate}
+      - --output-signature=${signature}
+      - ${artifact}
 changelog:
   sort: asc
   filters:
     exclude: ["^docs:", "^test:", "^ci:"]
 release:
-  draft: true   # a human reviews and publishes the release
+  draft: true        # a human reviews and publishes the release
+  prerelease: auto   # v0.1.0-rc.1 and similar are marked as pre-releases
