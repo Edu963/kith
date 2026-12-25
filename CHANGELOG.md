@@ -9,7 +9,7 @@ All notable changes to kith are documented here. The format follows
 
 ## [0.1.0] - 2026-12-25
 
-Everything below is the first release; it becomes `0.1.0` when tagged.
+The first public release.
 
 ### Added
 
