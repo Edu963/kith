@@ -84,4 +84,6 @@ spec:
         - name: secrets
           secret:
             secretName: kith-secrets
-            defaultMode: 0400
+            # Files are owned by root with group fsGroup (65532); 0440 lets
+            # kith read them through the group. 0400 would lock kith out.
+            defaultMode: 0440

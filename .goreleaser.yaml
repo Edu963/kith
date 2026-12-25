@@ -27,16 +27,15 @@ sboms:
 # Keyless signature of checksums.txt with the workflow's GitHub OIDC identity
 # (needs cosign on PATH and id-token: write). Verifying the checksums file
 # covers every archive. See docs/operations.md#verifying-releases.
+# cosign v3 writes one bundle (signature + certificate) instead of .sig/.pem.
 signs:
   - cmd: cosign
     artifacts: checksum
-    certificate: "${artifact}.pem"
-    signature: "${artifact}.sig"
+    signature: "${artifact}.sigstore.json"
     args:
       - sign-blob
       - --yes
-      - --output-certificate=${certificate}
-      - --output-signature=${signature}
+      - --bundle=${signature}
       - ${artifact}
 changelog:
   sort: asc

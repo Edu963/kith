@@ -197,7 +197,8 @@ bug; please report it with the log line.
 Every release is built by the `release` workflow from a tag, and signed with
 [cosign](https://docs.sigstore.dev/) "keyless": the signature is tied to that
 workflow's GitHub identity, not to a key someone could leak. Images also carry
-an SBOM and SLSA build provenance. You need `cosign` v2 or later.
+an SBOM and SLSA build provenance. You need `cosign` v2.4 or later (bundle
+support).
 
 Set these once (replace the version):
 
@@ -214,12 +215,11 @@ cosign verify "ghcr.io/edu963/kith:${VERSION}" \
   --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer "$ISSUER"
 ```
 
-**Binaries**: download the archive, `checksums.txt`, `checksums.txt.sig` and
-`checksums.txt.pem` from the release, then:
+**Binaries**: download the archive, `checksums.txt` and
+`checksums.txt.sigstore.json` (the signature bundle) from the release, then:
 
 ```sh
-cosign verify-blob checksums.txt \
-  --certificate checksums.txt.pem --signature checksums.txt.sig \
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
   --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer "$ISSUER"
 sha256sum --ignore-missing -c checksums.txt
 ```
