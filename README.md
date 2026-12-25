@@ -3,6 +3,7 @@
 [![CI](https://github.com/Edu963/kith/actions/workflows/ci.yml/badge.svg)](https://github.com/Edu963/kith/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/github/go-mod/go-version/Edu963/kith)](go.mod)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Edu963/kith/badge)](https://scorecard.dev/viewer/?uri=github.com/Edu963/kith)
 
 **A self-hosted AI teammate for Matrix and Element.**
 
