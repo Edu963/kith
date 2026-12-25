@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 
 	"github.com/Edu963/kith/internal/llm"
 	"github.com/Edu963/kith/internal/prompt"
@@ -50,6 +51,10 @@ type Updater struct {
 	Effort   string
 	MaxItems int // per room, excluding the summary; oldest kith-written items are pruned beyond it
 	Log      *slog.Logger
+
+	// roomLocks serializes updates per room: two tasks finishing together
+	// would otherwise read the same memory and overwrite each other's summary.
+	roomLocks sync.Map // room ID → *sync.Mutex
 }
 
 // Proposal is the model's structured output.
@@ -99,6 +104,10 @@ Rules:
 
 // Update runs one memory update for ex.
 func (u *Updater) Update(ctx context.Context, ex Exchange) (Result, error) {
+	v, _ := u.roomLocks.LoadOrStore(ex.RoomID, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
 	var res Result
 	items, err := u.Store.ListMemory(ctx, ex.RoomID)
 	if err != nil {

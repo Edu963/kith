@@ -102,6 +102,11 @@ func (s *replyStreamer) loop(ctx context.Context) {
 // flush writes the current text if it changed. With final, a trailing
 // "typing" marker is not added.
 func (s *replyStreamer) flush(ctx context.Context, final bool) {
+	s.flushText(ctx, final, true)
+}
+
+// flushText is flush; with transform false the text is already display-ready.
+func (s *replyStreamer) flushText(ctx context.Context, final, transform bool) {
 	s.mu.Lock()
 	if !s.dirty && !final {
 		s.mu.Unlock()
@@ -110,7 +115,10 @@ func (s *replyStreamer) flush(ctx context.Context, final bool) {
 	raw := strings.TrimSpace(s.text.String())
 	s.dirty = false
 	s.mu.Unlock()
-	text := s.transform(raw) // may call the PII sidecar: outside the lock
+	text := raw
+	if transform {
+		text = s.transform(raw) // may call the PII sidecar: outside the lock
+	}
 	s.mu.Lock()
 	display := text
 	if !final && display != "" {
@@ -153,8 +161,10 @@ func (s *replyStreamer) flush(ctx context.Context, final bool) {
 	s.mu.Unlock()
 }
 
-// finish stops streaming and writes text as the final reply. If text is
-// empty, whatever was streamed in the current turn is finalised.
+// finish stops streaming and writes text as the final reply. text is
+// display-ready (already restored), so transform is not applied to it again.
+// If text is empty, whatever was streamed in the current turn is transformed
+// and finalised.
 func (s *replyStreamer) finish(ctx context.Context, text string) id.EventID {
 	close(s.done)
 	<-s.stopped
@@ -165,7 +175,7 @@ func (s *replyStreamer) finish(ctx context.Context, text string) id.EventID {
 	}
 	s.dirty = true
 	s.mu.Unlock()
-	s.flush(ctx, true)
+	s.flushText(ctx, true, text == "")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.eventID

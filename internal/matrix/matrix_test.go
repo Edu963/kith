@@ -137,3 +137,47 @@ func TestRenderAlwaysSetsMentions(t *testing.T) {
 		t.Fatalf("raw HTML must not pass through: %q", raw.FormattedBody)
 	}
 }
+
+func TestHistoryCacheFailedBackfillCanRetry(t *testing.T) {
+	h := newHistoryCache(3)
+	room := id.RoomID("!r:x")
+	if !h.markBackfilled(room) {
+		t.Fatal("first mark")
+	}
+	h.unmarkBackfilled(room)
+	if !h.markBackfilled(room) {
+		t.Fatal("a failed backfill must be retried")
+	}
+}
+
+func TestHistoryCacheTrimDropsReferences(t *testing.T) {
+	h := newHistoryCache(2)
+	room := id.RoomID("!r:x")
+	base := time.Now()
+	for i, body := range []string{"a", "b", "c", "d", "e"} {
+		h.add(room, HistoryEntry{EventID: id.EventID(body), Body: body, Timestamp: base.Add(time.Duration(i) * time.Second)})
+	}
+	list := h.rooms[room]
+	if len(list) != 2 || list[0].Body != "d" || list[1].Body != "e" {
+		t.Fatalf("kept %+v", list)
+	}
+	for _, e := range list[len(list):cap(list)] {
+		if e.Body != "" {
+			t.Fatalf("dropped entry %q still referenced by the backing array", e.Body)
+		}
+	}
+}
+
+func TestEventSetIsBounded(t *testing.T) {
+	s := newEventSet(3)
+	for _, e := range []id.EventID{"$1", "$2", "$3", "$2", "$4"} {
+		s.add(e)
+	}
+	if s.has("$1") || !s.has("$2") || !s.has("$3") || !s.has("$4") || len(s.items) != 3 {
+		t.Fatalf("items = %v", s.items)
+	}
+	var nilSet *eventSet
+	if nilSet.has("$1") {
+		t.Fatal("nil set must be empty")
+	}
+}

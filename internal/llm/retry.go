@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -61,12 +62,30 @@ func withRetryAfter(err error, h http.Header) error {
 	if h == nil {
 		return err
 	}
-	if s := h.Get("Retry-After"); s != "" {
-		if secs, perr := strconv.Atoi(s); perr == nil {
-			return &retryAfterError{error: err, after: time.Duration(secs) * time.Second}
-		}
+	if d := parseRetryAfter(h.Get("Retry-After")); d > 0 {
+		return &retryAfterError{error: err, after: d}
 	}
 	return err
+}
+
+// parseRetryAfter reads a Retry-After value: delay-seconds (fractions too,
+// as some gateways send) or an HTTP-date (RFC 9110). It returns 0 if absent,
+// invalid or already past.
+func parseRetryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.ParseFloat(v, 64); err == nil {
+		if secs > 0 && secs < 86400 {
+			return time.Duration(secs * float64(time.Second))
+		}
+		return 0
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		return max(time.Until(t), 0)
+	}
+	return 0
 }
 
 func backoffDelay(base time.Duration, attempt int, err error) time.Duration {
@@ -74,7 +93,17 @@ func backoffDelay(base time.Duration, attempt int, err error) time.Duration {
 	if errors.As(err, &ra) && ra.after > 0 {
 		return min(ra.after, 2*time.Minute)
 	}
-	d := base << attempt
+	const maxDelay = 60 * time.Second
+	// Double without shifting past maxDelay: base << attempt overflows for
+	// large max_retries, and a negative d makes rand.Int64N panic.
+	if base <= 0 {
+		return 0
+	}
+	d := base
+	for i := 0; i < attempt && d < maxDelay; i++ {
+		d *= 2
+	}
+	d = min(d, maxDelay)
 	jitter := time.Duration(rand.Int64N(int64(d)/4 + 1)) //nolint:gosec // jitter, not security
-	return min(d+jitter, 60*time.Second)
+	return min(d+jitter, maxDelay)
 }

@@ -37,7 +37,12 @@ func (h *historyCache) add(room id.RoomID, e HistoryEntry) {
 		sort.SliceStable(list, func(i, j int) bool { return list[i].Timestamp.Before(list[j].Timestamp) })
 	}
 	if len(list) > h.perRoom {
-		list = list[len(list)-h.perRoom:]
+		// Shift in place and zero the tail, so dropped entries (and their
+		// bodies) aren't kept alive by the backing array.
+		drop := len(list) - h.perRoom
+		copy(list, list[drop:])
+		clear(list[h.perRoom:])
+		list = list[:h.perRoom]
 	}
 	h.rooms[room] = list
 }
@@ -91,4 +96,48 @@ func (h *historyCache) markBackfilled(room id.RoomID) bool {
 	}
 	h.backfilled[room] = true
 	return true
+}
+
+// unmarkBackfilled lets a failed backfill be retried.
+func (h *historyCache) unmarkBackfilled(room id.RoomID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.backfilled, room)
+}
+
+// eventSet is a set of event IDs that keeps at most cap entries, dropping the
+// oldest first.
+type eventSet struct {
+	mu    sync.Mutex
+	ring  []id.EventID
+	next  int
+	items map[id.EventID]struct{}
+}
+
+func newEventSet(capacity int) *eventSet {
+	return &eventSet{ring: make([]id.EventID, capacity), items: make(map[id.EventID]struct{}, capacity)}
+}
+
+func (s *eventSet) add(e id.EventID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.items[e]; ok {
+		return
+	}
+	if old := s.ring[s.next]; old != "" {
+		delete(s.items, old)
+	}
+	s.ring[s.next] = e
+	s.next = (s.next + 1) % len(s.ring)
+	s.items[e] = struct{}{}
+}
+
+func (s *eventSet) has(e id.EventID) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.items[e]
+	return ok
 }

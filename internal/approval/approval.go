@@ -166,7 +166,17 @@ func (r *Registry) HandleReaction(ctx context.Context, re *matrix.Reaction) bool
 	case approveKeys[key]:
 		if !r.isAdmin(re.Sender) {
 			level, err := r.chat.PowerLevel(ctx, re.RoomID, re.Sender)
-			if err != nil || level < p.ask.MinLevel {
+			if err != nil {
+				// Not the same as "too low": say so, and don't mark the user
+				// as warned, so a real shortfall is still explained later.
+				r.log.Warn("approval: power level lookup failed", "room_id", re.RoomID, "sender", re.Sender, "err", err)
+				msg := fmt.Sprintf("%s: I couldn't check your power level to approve `%s` just now. Please react again in a moment.", re.Sender, p.ask.Tool)
+				if _, serr := r.chat.Send(ctx, p.ask.Room, matrix.Outgoing{Markdown: msg, Notice: true, ThreadRoot: p.ask.ThreadRoot}); serr != nil {
+					r.log.Debug("send approval lookup notice", "err", serr)
+				}
+				return true
+			}
+			if level < p.ask.MinLevel {
 				r.warn(ctx, p, re.Sender, level)
 				return true
 			}

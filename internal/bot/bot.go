@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -56,7 +58,16 @@ type Bot struct {
 	ambient   *ambient.Service
 	scheduler *scheduler.Scheduler
 	closers   []func() error
+
+	// inflight tracks handler goroutines so shutdown can wait for their
+	// final writes (reply, usage, audit) before the databases close.
+	inflightMu sync.Mutex
+	inflight   sync.WaitGroup
+	draining   bool
 }
+
+// drainTimeout bounds how long shutdown waits for in-flight handlers.
+const drainTimeout = 15 * time.Second
 
 // Run starts kith and blocks until ctx is cancelled.
 func Run(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options) error {
@@ -150,13 +161,13 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	if len(cfg.Tools.Servers) > 0 {
 		b.health.Register("tool_servers", func(context.Context) error { return b.tools.Ready() })
 	}
+	guard := &budget.Guard{Cfg: cfg, Store: st}
 	b.approvals = approval.New(chat, func(u id.UserID) bool { return cfg.IsAdmin(string(u)) }, log.With("component", "approval"))
 	b.runner = agent.New(agent.Deps{
 		Cfg: cfg, Chat: chat, LLM: b.llm, Store: st, Pricer: b.pricer, Metrics: b.metrics,
 		Log: log.With("component", "agent"), OperatorInstructions: operator, Memory: mem,
-		Tools: b.tools, Approvals: b.approvals, Budget: &budget.Guard{Cfg: cfg, Store: st}, PII: filter,
+		Tools: b.tools, Approvals: b.approvals, Budget: guard, PII: filter,
 	})
-	guard := &budget.Guard{Cfg: cfg, Store: st}
 	b.ambient = &ambient.Service{
 		Cfg: cfg, Store: st, Chat: chat, LLM: oneShot, Runner: b.runner, Budget: guard,
 		Metrics: b.metrics, Log: log.With("component", "ambient"),
@@ -217,10 +228,60 @@ func (b *Bot) Run(ctx context.Context) error {
 	}
 	g.Go(func() error { return b.chat.Run(gctx) })
 	err := g.Wait()
+	b.drain(drainTimeout)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
 	return err
+}
+
+// track registers a handler goroutine. It returns false once shutdown has
+// started; the caller then skips the work.
+func (b *Bot) track() bool {
+	b.inflightMu.Lock()
+	defer b.inflightMu.Unlock()
+	if b.draining {
+		return false
+	}
+	b.inflight.Add(1)
+	return true
+}
+
+// untrack ends a tracked goroutine, turning a panic into a log line instead
+// of a crash of the whole process. Call it deferred.
+func (b *Bot) untrack(name string) {
+	defer b.inflight.Done()
+	if r := recover(); r != nil {
+		b.log.Error("handler panicked", "handler", name, "panic", r, "stack", string(debug.Stack()))
+	}
+}
+
+// spawn runs fn in a tracked goroutine.
+func (b *Bot) spawn(name string, fn func()) {
+	if !b.track() {
+		return
+	}
+	go func() {
+		defer b.untrack(name)
+		fn()
+	}()
+}
+
+// drain stops new handlers and waits up to timeout for running ones.
+func (b *Bot) drain(timeout time.Duration) {
+	b.inflightMu.Lock()
+	b.draining = true
+	b.inflightMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		b.inflight.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		b.log.Warn("shutdown: in-flight handlers still running; closing anyway", "waited", timeout.String())
+	}
 }
 
 // Close releases resources in reverse order.
@@ -240,7 +301,7 @@ func (b *Bot) HandleMessage(ctx context.Context, m *matrix.Message) {
 		return // never react to other bots' notices
 	}
 	if req, ok := b.commands.Parse(m); ok {
-		go b.commands.Exec(ctx, req)
+		b.spawn("command", func() { b.commands.Exec(ctx, req) })
 		return
 	}
 	trigger := ""
@@ -251,7 +312,7 @@ func (b *Bot) HandleMessage(ctx context.Context, m *matrix.Message) {
 		trigger = agent.TriggerDM
 	default:
 		if b.ambient.Eligible(m) {
-			go b.ambient.Consider(ctx, m)
+			b.spawn("ambient", func() { b.ambient.Consider(ctx, m) })
 		}
 		return
 	}
@@ -259,11 +320,15 @@ func (b *Bot) HandleMessage(ctx context.Context, m *matrix.Message) {
 		RoomID: m.RoomID, ThreadRoot: threadRootFor(m), ReplyTo: m.EventID,
 		Requester: m.Sender, RequesterName: m.SenderName, Text: m.Body, Trigger: trigger,
 	}
-	go b.runner.Run(ctx, task)
+	b.spawn("task", func() { b.runner.Run(ctx, task) })
 }
 
 // runSchedule posts a header for a scheduled task and answers in its thread.
 func (b *Bot) runSchedule(ctx context.Context, sch store.Schedule) {
+	if !b.track() {
+		return
+	}
+	defer b.untrack("schedule")
 	room := id.RoomID(sch.RoomID)
 	header := fmt.Sprintf("⏰ **Scheduled task #%d:** %s", sch.ID, sch.Task)
 	evt, err := b.chat.Send(ctx, room, matrix.Outgoing{Markdown: header, Notice: true})
@@ -291,7 +356,8 @@ func threadRootFor(m *matrix.Message) id.EventID {
 // HandleReaction implements matrix.Handler.
 func (b *Bot) HandleReaction(ctx context.Context, re *matrix.Reaction) {
 	b.metrics.EventsReceived.WithLabelValues("reaction").Inc()
-	b.approvals.HandleReaction(ctx, re)
+	// Off the sync loop: it may look up power levels and post a notice.
+	b.spawn("reaction", func() { b.approvals.HandleReaction(ctx, re) })
 }
 
 // RunScheduleNow runs a stored schedule immediately (operations and tests;

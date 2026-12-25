@@ -47,6 +47,9 @@ func Postgres(ctx context.Context, dsn string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(20)
+	// Recycle connections so they don't outlive a load balancer or a
+	// managed-database failover.
+	db.SetConnMaxLifetime(30 * time.Minute)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()

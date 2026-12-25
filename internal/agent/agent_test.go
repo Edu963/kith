@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -316,5 +317,31 @@ func TestBudgetStopsMidTask(t *testing.T) {
 	}
 	if !strings.Contains(msgs[0].Body, "**Stopped**") {
 		t.Fatalf("checklist = %q", msgs[0].Body)
+	}
+}
+
+// configErrStore fails GetRoomConfig, like a DB blip or corrupt JSON.
+type configErrStore struct{ store.Store }
+
+func (configErrStore) GetRoomConfig(context.Context, string) (store.RoomConfig, error) {
+	return store.RoomConfig{}, errors.New("database is locked")
+}
+
+// Regression: a failed room config load used to continue with a zero config,
+// silently dropping the room's own budget caps and approval level.
+func TestRoomConfigErrorFailsClosed(t *testing.T) {
+	h := newHarness(t, nil)
+	client := llm.NewAnthropic(llm.AnthropicOptions{APIKey: config.NewSecret("k"), BaseURL: h.api.URL, BaseBackoff: time.Millisecond})
+	r := New(Deps{Cfg: h.cfg, Chat: h.chat, LLM: client, Store: configErrStore{h.store}})
+	out := r.Run(context.Background(), h.task("hi"))
+	if out.Outcome != "error" || out.Text != roomConfigUnavailableMsg {
+		t.Fatalf("outcome = %+v", out)
+	}
+	if n := len(h.api.Requests()); n != 0 {
+		t.Fatalf("model must not be called, got %d requests", n)
+	}
+	msgs := h.chat.Messages(room)
+	if len(msgs) != 1 || msgs[0].Body != roomConfigUnavailableMsg || msgs[0].Out.ThreadRoot != "$trigger" {
+		t.Fatalf("notice = %+v", msgs)
 	}
 }

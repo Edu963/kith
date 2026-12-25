@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Edu963/kith/internal/policy"
 	"github.com/Edu963/kith/internal/tools"
 )
 
@@ -80,17 +81,9 @@ func (r *Router) tools(ctx context.Context, req *Request) (string, error) {
 	}
 	msg := fmt.Sprintf("✅ Tools %sd: `%s`.", sub, entry)
 	if sub == "enable" && len(writes) > 0 {
-		msg += fmt.Sprintf(" Write tools (%d) will still ask for approval from someone with power level ≥ %d each time.", len(writes), r.approvalLevel(ctx, req))
+		msg += fmt.Sprintf(" Write tools (%d) will still ask for approval from someone with power level ≥ %d each time.", len(writes), policy.ApprovalLevel(r.Cfg, rc))
 	}
 	return msg, nil
-}
-
-func (r *Router) approvalLevel(ctx context.Context, req *Request) int {
-	rc, _ := r.RoomConfig(ctx, req.Msg.RoomID)
-	if rc.ApprovalPowerLevel != nil {
-		return *rc.ApprovalPowerLevel
-	}
-	return r.Cfg.Permissions.ApprovalPowerLevel
 }
 
 func (r *Router) listTools(allow []string) string {

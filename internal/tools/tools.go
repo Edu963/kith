@@ -109,7 +109,7 @@ func (m *Manager) Start(ctx context.Context) {
 		go func(s *server) {
 			backoff := 2 * time.Second
 			for {
-				if err := m.ensure(ctx, s); err == nil {
+				if _, err := m.ensure(ctx, s); err == nil {
 					return
 				}
 				select {
@@ -153,16 +153,18 @@ func (m *Manager) Close() error {
 	return errors.Join(errs...)
 }
 
-// ensure connects s if needed and loads its tools.
-func (m *Manager) ensure(ctx context.Context, s *server) error {
+// ensure connects s if needed and loads its tools. It returns the session
+// read under s.mu, so callers never see one that a concurrent failed call has
+// just reset to nil.
+func (m *Manager) ensure(ctx context.Context, s *server) (*mcp.ClientSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.session != nil {
-		return nil
+		return s.session, nil
 	}
 	if s.connect == nil {
 		s.lastErr = fmt.Errorf("no transport for server %q", s.cfg.Name)
-		return s.lastErr
+		return nil, s.lastErr
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -176,14 +178,14 @@ func (m *Manager) ensure(ctx context.Context, s *server) error {
 			if err == nil {
 				s.session, s.tools, s.lastErr = sess, tools, nil
 				m.log.Info("MCP server connected", "server", s.cfg.Name, "tools", len(tools))
-				return nil
+				return sess, nil
 			}
 			_ = sess.Close()
 		}
 	}
 	s.lastErr = err
 	m.log.Warn("MCP server unavailable", "server", s.cfg.Name, "err", err)
-	return err
+	return nil, err
 }
 
 func (m *Manager) listTools(ctx context.Context, sc config.ToolServer, sess *mcp.ClientSession) ([]Tool, error) {
@@ -296,12 +298,10 @@ func (m *Manager) Call(ctx context.Context, t Tool, input json.RawMessage) (Resu
 	if !ok {
 		return Result{}, fmt.Errorf("unknown tool server %q", t.Server)
 	}
-	if err := m.ensure(ctx, s); err != nil {
+	sess, err := m.ensure(ctx, s)
+	if err != nil {
 		return Result{}, fmt.Errorf("tool server %s unavailable: %w", t.Server, err)
 	}
-	s.mu.Lock()
-	sess := s.session
-	s.mu.Unlock()
 	if m.cfg.CallTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, m.cfg.CallTimeout)

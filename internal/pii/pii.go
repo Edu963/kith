@@ -85,9 +85,43 @@ type wire struct {
 	Tokens map[string]string `json:"tokens,omitempty"`
 }
 
+// postRetries is how many times a transient sidecar failure (network error,
+// 408, 429, 5xx) is retried. kith fails closed when the filter is down, so a
+// sidecar restart shouldn't abort a task that is several turns in.
+const postRetries = 2
+
 func (h *HTTP) post(ctx context.Context, path, text string) (wire, error) {
+	body, err := json.Marshal(wire{Text: text})
+	if err != nil {
+		return wire{}, err
+	}
+	delay := 200 * time.Millisecond
+	for attempt := 0; ; attempt++ {
+		out, err := h.postOnce(ctx, path, body)
+		var se *statusError
+		retryable := err != nil && (!errors.As(err, &se) || se.retryable())
+		if !retryable || attempt == postRetries || ctx.Err() != nil {
+			return out, err
+		}
+		select {
+		case <-ctx.Done():
+			return wire{}, errors.Join(err, ctx.Err())
+		case <-time.After(delay):
+		}
+		delay *= 2
+	}
+}
+
+type statusError struct{ status int }
+
+func (e *statusError) Error() string { return fmt.Sprintf("status %d", e.status) }
+
+func (e *statusError) retryable() bool {
+	return e.status == http.StatusRequestTimeout || e.status == http.StatusTooManyRequests || e.status >= 500
+}
+
+func (h *HTTP) postOnce(ctx context.Context, path string, body []byte) (wire, error) {
 	var out wire
-	body, _ := json.Marshal(wire{Text: text})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.URL+path, bytes.NewReader(body))
 	if err != nil {
 		return out, err
@@ -106,7 +140,7 @@ func (h *HTTP) post(ctx context.Context, path, text string) (wire, error) {
 		return out, err
 	}
 	if resp.StatusCode/100 != 2 {
-		return out, fmt.Errorf("status %d", resp.StatusCode)
+		return out, &statusError{status: resp.StatusCode}
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return out, fmt.Errorf("invalid response: %w", err)
@@ -256,11 +290,16 @@ func (s *Session) Restore(ctx context.Context, text string) string {
 	if !s.filter.Enabled() || text == "" {
 		return text
 	}
+	// Copy the pairs under the lock: Redact may add tokens concurrently (tool
+	// output is redacted while the reply streamer restores), and an unlocked
+	// map read racing that write is a fatal runtime error.
 	s.mu.Lock()
-	keys := append([]string(nil), s.keys...)
-	tokens := s.tokens
+	pairs := make([]string, 0, 2*len(s.keys))
+	for _, k := range s.keys {
+		pairs = append(pairs, k, s.tokens[k])
+	}
 	s.mu.Unlock()
-	if len(keys) == 0 {
+	if len(pairs) == 0 {
 		if r, ok := s.filter.(Restorer); ok {
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
@@ -269,10 +308,6 @@ func (s *Session) Restore(ctx context.Context, text string) string {
 			}
 		}
 		return text
-	}
-	pairs := make([]string, 0, 2*len(keys))
-	for _, k := range keys {
-		pairs = append(pairs, k, tokens[k])
 	}
 	return strings.NewReplacer(pairs...).Replace(text)
 }

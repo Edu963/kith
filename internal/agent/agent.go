@@ -162,7 +162,17 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 
 	roomCfg, err := r.d.Store.GetRoomConfig(ctx, string(t.RoomID))
 	if err != nil {
-		log.Error("load room config", "err", err)
+		// Fail closed: a zero config would drop the room's own budget caps and
+		// approval level back to the global defaults.
+		log.Error("load room config failed; refusing task", "err", err)
+		out.Outcome = "error"
+		out.Text = roomConfigUnavailableMsg
+		evt, sendErr := r.d.Chat.Send(ctx, t.RoomID, matrix.Outgoing{Markdown: out.Text, Notice: true, ThreadRoot: t.ThreadRoot, ReplyTo: t.ReplyTo})
+		if sendErr != nil {
+			log.Warn("send room config failure notice", "err", sendErr)
+		}
+		out.Reply = evt
+		return out
 	}
 	model := policy.Model(cfg, roomCfg)
 
@@ -178,7 +188,14 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 	}
 
 	r.d.Chat.SetTyping(ctx, t.RoomID, true)
-	defer r.d.Chat.SetTyping(context.WithoutCancel(ctx), t.RoomID, false)
+	typing := true
+	stopTyping := func() {
+		if typing {
+			typing = false
+			r.d.Chat.SetTyping(context.WithoutCancel(ctx), t.RoomID, false)
+		}
+	}
+	defer stopTyping()
 
 	in := r.gather(ctx, t, roomCfg)
 	var roomTools []tools.Tool
@@ -202,7 +219,9 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 		task: t, taskID: out.TaskID, roomCfg: roomCfg, tools: map[string]tools.Tool{},
 		tracker: checklist.New(r.d.Chat, t.RoomID, t.ThreadRoot, log),
 		pii:     session,
-		restore: func(s string) string { return session.Restore(ctx, s) },
+		// Not cancelled with the task: the final reply is restored after a
+		// timeout too (Restore bounds sidecar calls itself).
+		restore: func(s string) string { return session.Restore(context.WithoutCancel(ctx), s) },
 	}
 	reply.transform = st.restore
 	var llmTools []llm.Tool
@@ -288,6 +307,7 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 	}
 	out.Text = final
 	out.Reply = reply.finish(context.WithoutCancel(ctx), final)
+	stopTyping() // the answer is out; don't show "typing" during the memory update
 	r.auditTask(ctx, t, model, &out)
 	if out.Outcome == "ok" && cfg.Agent.MemoryUpdateEnabled && r.d.Memory != nil {
 		if r.d.Budget == nil || r.d.Budget.Check(ctx, string(t.RoomID), roomCfg) == nil {
@@ -296,6 +316,8 @@ func (r *Runner) run(ctx context.Context, t Task) Outcome {
 	}
 	return out
 }
+
+const roomConfigUnavailableMsg = "⚠️ Sorry, I couldn't load this room's settings, so I'm not running the request. Please try again later."
 
 const piiUnavailableMsg = "⚠️ The privacy filter is unavailable, so nothing more was sent to the model. Please try again later."
 
@@ -452,13 +474,22 @@ func (r *Runner) gather(ctx context.Context, t Task, roomCfg store.RoomConfig) p
 	}
 	if items, err := r.d.Store.ListMemory(ctx, string(t.RoomID)); err == nil {
 		in.Memory = items
+	} else {
+		r.d.Log.Warn("load room memory failed; answering without it", "room_id", t.RoomID, "err", err)
 	}
 	if links, err := r.d.Store.ListLinks(ctx, string(t.RoomID)); err == nil {
 		for _, l := range links {
-			if items, err := r.d.Store.ListMemory(ctx, l.ToRoom); err == nil && len(items) > 0 {
+			items, err := r.d.Store.ListMemory(ctx, l.ToRoom)
+			if err != nil {
+				r.d.Log.Warn("load linked room memory failed", "room_id", t.RoomID, "linked_room", l.ToRoom, "err", err)
+				continue
+			}
+			if len(items) > 0 {
 				in.Linked = append(in.Linked, prompt.LinkedMemory{RoomID: l.ToRoom, Items: items})
 			}
 		}
+	} else {
+		r.d.Log.Warn("load room links failed; answering without linked memory", "room_id", t.RoomID, "err", err)
 	}
 	limit := cfg.Agent.HistoryMaxMessages
 	isCmd := func(e matrix.HistoryEntry) bool { return commands.IsCommand(cfg.Matrix.CommandPrefix, e.Body) }
@@ -483,9 +514,6 @@ func (r *Runner) gather(ctx context.Context, t Task, roomCfg store.RoomConfig) p
 func toPromptMessage(e matrix.HistoryEntry) prompt.Message {
 	return prompt.Message{ID: string(e.EventID), Sender: string(e.Sender), SenderName: e.SenderName, Body: e.Body, At: e.Timestamp, FromBot: e.FromBot}
 }
-
-// ErrBusy is returned when the runner cannot accept more work.
-var ErrBusy = errors.New("agent busy")
 
 // String implements fmt.Stringer for logs.
 func (t Task) String() string {

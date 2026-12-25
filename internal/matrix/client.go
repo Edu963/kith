@@ -65,15 +65,30 @@ type Client struct {
 	handler   atomic.Pointer[handlerBox]
 	startedAt time.Time
 	lastSync  atomic.Int64
-	roomInit  sync.Map // id.RoomID → *sync.Once
-	ownEvents sync.Map // id.EventID → struct{} (events we sent, for reply detection)
-	joining   sync.Map // id.RoomID → struct{} (invites being handled)
+	roomInit  sync.Map  // id.RoomID → *roomInit
+	backfills sync.Map  // id.RoomID → *sync.Mutex (one backfill per room at a time)
+	ownEvents *eventSet // events we sent, for reply detection (bounded)
+	joining   sync.Map  // id.RoomID → struct{} (invites being handled)
 
 	directMu sync.RWMutex
 	direct   map[id.RoomID]bool // rooms the bot was invited to as a DM (m.direct)
 }
 
 type handlerBox struct{ h Handler }
+
+// roomInit tracks loading a room's state. A failed load is retried, but not
+// more often than roomStateRetry, so a failing room can't stall the sync loop.
+type roomInit struct {
+	mu      sync.Mutex
+	done    bool
+	lastTry time.Time
+}
+
+const roomStateRetry = 30 * time.Second
+
+// ownEventsCap bounds the set of event IDs the bot sent. Recent bot messages
+// are also in the history cache; this covers replies to older ones.
+const ownEventsCap = 10_000
 
 // New logs in, initialises encryption (if enabled) and prepares the syncer.
 // It does not start syncing; call Run.
@@ -90,7 +105,7 @@ func New(ctx context.Context, opts Options) (*Client, error) {
 	cli.DefaultHTTPRetries = 4 // also honours 429 Retry-After
 	cli.MaxHTTPBackoff = time.Minute
 
-	c := &Client{opts: opts, cli: cli, log: log, history: newHistoryCache(300), startedAt: time.Now(), direct: map[id.RoomID]bool{}}
+	c := &Client{opts: opts, cli: cli, log: log, history: newHistoryCache(300), ownEvents: newEventSet(ownEventsCap), startedAt: time.Now(), direct: map[id.RoomID]bool{}}
 
 	dialect := opts.DBDialect
 	if dialect == "" {
@@ -296,6 +311,7 @@ func (c *Client) Run(ctx context.Context) error {
 	syncer := c.cli.Syncer.(*mautrix.DefaultSyncer)
 	_ = syncer
 	backoff := time.Second
+	var lastFailSync int64
 	for {
 		err := c.cli.SyncWithContext(ctx)
 		if ctx.Err() != nil {
@@ -306,6 +322,12 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		if c.opts.OnSyncError != nil {
 			c.opts.OnSyncError(err)
+		}
+		// A sync succeeded since the last failure: this is a new outage, so
+		// start again from the shortest delay.
+		if last := c.lastSync.Load(); last > lastFailSync {
+			lastFailSync = last
+			backoff = time.Second
 		}
 		c.log.Warn("sync stopped; reconnecting", "err", err, "retry_in", backoff.String())
 		select {
@@ -438,20 +460,31 @@ func (c *Client) handleInvite(ctx context.Context, roomID id.RoomID, inviter id.
 
 // ensureRoomState loads membership, power levels and encryption state for a
 // room once per process, so encryption and permission checks never rely on a
-// partially-populated state store.
+// partially-populated state store. If the load fails (e.g. a transient 502),
+// a later call retries it.
 func (c *Client) ensureRoomState(ctx context.Context, roomID id.RoomID) {
-	onceAny, _ := c.roomInit.LoadOrStore(roomID, &sync.Once{})
-	onceAny.(*sync.Once).Do(func() {
-		if _, err := c.cli.Members(ctx, roomID); err != nil {
-			c.log.Debug("fetch members failed", "room_id", roomID, "err", err)
-		}
-		var pl event.PowerLevelsEventContent
-		if err := c.cli.StateEvent(ctx, roomID, event.StatePowerLevels, "", &pl); err != nil {
-			c.log.Debug("fetch power levels failed", "room_id", roomID, "err", err)
-		}
-		var enc event.EncryptionEventContent
-		_ = c.cli.StateEvent(ctx, roomID, event.StateEncryption, "", &enc)
-	})
+	v, _ := c.roomInit.LoadOrStore(roomID, &roomInit{})
+	ri := v.(*roomInit)
+	ri.mu.Lock()
+	defer ri.mu.Unlock()
+	if ri.done || (!ri.lastTry.IsZero() && time.Since(ri.lastTry) < roomStateRetry) {
+		return
+	}
+	ri.lastTry = time.Now()
+	ok := true
+	if _, err := c.cli.Members(ctx, roomID); err != nil {
+		ok = false
+		c.log.Debug("fetch members failed", "room_id", roomID, "err", err)
+	}
+	var pl event.PowerLevelsEventContent
+	if err := c.cli.StateEvent(ctx, roomID, event.StatePowerLevels, "", &pl); err != nil {
+		ok = false
+		c.log.Debug("fetch power levels failed", "room_id", roomID, "err", err)
+	}
+	// Absent in unencrypted rooms, so its error doesn't count as a failure.
+	var enc event.EncryptionEventContent
+	_ = c.cli.StateEvent(ctx, roomID, event.StateEncryption, "", &enc)
+	ri.done = ok
 }
 
 func (c *Client) dispatchHandler() Handler {
@@ -516,7 +549,7 @@ func (c *Client) parseMessage(ctx context.Context, evt *event.Event, content *ev
 	if msg.InReplyTo != "" {
 		if e, ok := c.history.get(evt.RoomID, msg.InReplyTo); ok && e.FromBot {
 			msg.RepliesToBot = true
-		} else if _, ok := c.ownEvents.Load(msg.InReplyTo); ok {
+		} else if c.ownEvents.has(msg.InReplyTo) {
 			msg.RepliesToBot = true
 		}
 	}
@@ -611,7 +644,7 @@ func (c *Client) Send(ctx context.Context, room id.RoomID, out Outgoing) (id.Eve
 	if err != nil {
 		return "", err
 	}
-	c.ownEvents.Store(resp.EventID, struct{}{})
+	c.ownEvents.add(resp.EventID)
 	c.history.add(room, HistoryEntry{
 		EventID: resp.EventID, Sender: c.cli.UserID, SenderName: c.opts.DisplayName, Body: content.Body,
 		ThreadRoot: out.ThreadRoot, Timestamp: time.Now(), FromBot: true,
@@ -724,12 +757,20 @@ func (c *Client) ThreadHistory(ctx context.Context, room id.RoomID, root id.Even
 	})
 }
 
+// backfill loads a room's recent history once. Concurrent callers wait for
+// the running backfill instead of reading a half-filled cache, and a failed
+// backfill is retried by the next caller.
 func (c *Client) backfill(ctx context.Context, room id.RoomID) {
+	v, _ := c.backfills.LoadOrStore(room, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
 	if !c.history.markBackfilled(room) {
 		return
 	}
 	resp, err := c.cli.Messages(ctx, room, "", "", mautrix.DirectionBackward, nil, 100)
 	if err != nil {
+		c.history.unmarkBackfilled(room)
 		c.log.Debug("history backfill failed", "room_id", room, "err", err)
 		return
 	}

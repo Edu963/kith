@@ -9,6 +9,7 @@ import (
 	"github.com/Edu963/kith/internal/budget"
 	"github.com/Edu963/kith/internal/config"
 	"github.com/Edu963/kith/internal/policy"
+	"github.com/Edu963/kith/internal/store"
 )
 
 // MaxInstructionChars bounds room instructions.
@@ -29,7 +30,7 @@ func (r *Router) config(ctx context.Context, req *Request) (string, error) {
 	}
 	sub := strings.ToLower(req.Arg(0))
 	if sub == "" || sub == "show" {
-		return r.showConfig(ctx, req)
+		return r.showConfig(ctx, req, rc)
 	}
 	if err := r.RequireRoomAdmin(ctx, m, "change room settings"); err != nil {
 		return "", err
@@ -95,11 +96,7 @@ func (r *Router) config(ctx context.Context, req *Request) (string, error) {
 	}
 }
 
-func (r *Router) showConfig(ctx context.Context, req *Request) (string, error) {
-	rc, err := r.RoomConfig(ctx, req.Msg.RoomID)
-	if err != nil {
-		return "", err
-	}
+func (r *Router) showConfig(ctx context.Context, req *Request, rc store.RoomConfig) (string, error) {
 	var b strings.Builder
 	b.WriteString("**Room settings**\n\n")
 	fmt.Fprintf(&b, "- Model: `%s`%s\n", policy.Model(r.Cfg, rc), defaultMark(rc.Model == ""))
