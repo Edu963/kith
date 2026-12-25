@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Edu963/kith/security/advisories/new
+    about: Please report security problems privately, not as public issues.
+  - name: Operations guide
+    url: https://github.com/Edu963/kith/blob/main/docs/operations.md
+    about: Deploying, backups, upgrades and troubleshooting.

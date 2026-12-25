@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in kith doesn't work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Security problems go through private reporting, not here** (see SECURITY.md).
+        Please redact secrets, room IDs and message content you don't want public.
+  - type: input
+    id: version
+    attributes:
+      label: kith version
+      description: Output of `kith version` (or the image tag).
+      placeholder: kith 0.1.0 (commit abc1234)
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: How do you run it?
+      options: [Docker Compose, Kubernetes, Binary, Other]
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Model provider
+      options: [anthropic, openai-compatible (Ollama, vLLM, …)]
+    validations:
+      required: true
+  - type: input
+    id: homeserver
+    attributes:
+      label: Homeserver and client
+      placeholder: Synapse 1.140, Element Web 1.12
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Steps to reproduce, including room setup (encrypted or not) and the messages you sent.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant kith log lines (JSON is fine). Redact secrets.
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: This is not a security vulnerability (those go to private reporting).
+          required: true

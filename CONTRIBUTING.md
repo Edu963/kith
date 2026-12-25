@@ -35,6 +35,7 @@ The build always uses `-tags goolm` and `CGO_ENABLED=0` (pure-Go crypto, static 
 ## Pull requests
 
 * One topic per PR, with a clear description of the *why*.
+* Add an entry under **Unreleased** in [CHANGELOG.md](CHANGELOG.md) for anything users or operators will notice. Breaking changes go under a **Breaking** heading with upgrade steps; see [docs/versioning.md](docs/versioning.md) for what counts as breaking.
 * Commit messages: imperative mood, with a short summary line.
 * By contributing you agree your work is licensed under Apache-2.0 (no CLA).
 * Be kind; see the [Code of Conduct](CODE_OF_CONDUCT.md).

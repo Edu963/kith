@@ -129,6 +129,7 @@ The secrets are never read from the config file (a secret placed there is a vali
 * [Operations](docs/operations.md): deploying, backups, upgrades, monitoring, troubleshooting.
 * [Security](docs/security.md): threat model (prompt injection, tool misuse, keys, E2EE verification).
 * [Decision records](docs/decisions/): why things are the way they are.
+* [Versioning](docs/versioning.md) and the [changelog](CHANGELOG.md).
 * [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md).
 
 ## Development
