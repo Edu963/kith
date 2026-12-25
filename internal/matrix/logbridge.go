@@ -10,7 +10,16 @@ import (
 
 // zerologBridge forwards mautrix's zerolog output into slog, so the process
 // has one structured log stream.
-type zerologBridge struct{ log *slog.Logger }
+//
+// runCtx is the context that ends when kith shuts down. Cancelling it aborts
+// the open /sync long-poll, and mautrix logs that as "Request canceled" at
+// warn level. Once runCtx is done, that line is logged at debug instead, so a
+// clean shutdown leaves no warning. While kith is running, a cancelled
+// request is still logged as a warning.
+type zerologBridge struct {
+	log    *slog.Logger
+	runCtx context.Context
+}
 
 func (b zerologBridge) Write(p []byte) (int, error) {
 	var fields map[string]any
@@ -32,6 +41,9 @@ func (b zerologBridge) Write(p []byte) (int, error) {
 	case "error", "fatal", "panic":
 		lvl = slog.LevelError
 	}
+	if lvl == slog.LevelWarn && msg == requestCanceledMsg && b.runCtx != nil && b.runCtx.Err() != nil {
+		lvl = slog.LevelDebug
+	}
 	attrs := make([]slog.Attr, 0, len(fields))
 	for k, v := range fields {
 		attrs = append(attrs, slog.Any(k, v))
@@ -40,12 +52,18 @@ func (b zerologBridge) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// requestCanceledMsg is the message mautrix logs when a request's context is canceled.
+const requestCanceledMsg = "Request canceled"
+
 // newZerolog returns a zerolog logger that writes through slog. mautrix is
 // chatty at debug level, so its minimum level is info unless slog is at debug.
-func newZerolog(log *slog.Logger) zerolog.Logger {
+// runCtx should be the context that is canceled when kith shuts down;
+// pass nil to keep every warning.
+func newZerolog(log *slog.Logger, runCtx context.Context) zerolog.Logger {
 	lvl := zerolog.InfoLevel
 	if log.Enabled(context.Background(), slog.LevelDebug) {
 		lvl = zerolog.DebugLevel
 	}
-	return zerolog.New(zerologBridge{log: log.With("component", "mautrix")}).Level(lvl).With().Timestamp().Logger()
+	bridge := zerologBridge{log: log.With("component", "mautrix"), runCtx: runCtx}
+	return zerolog.New(bridge).Level(lvl).With().Timestamp().Logger()
 }
