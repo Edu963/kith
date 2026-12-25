@@ -7,6 +7,8 @@ All notable changes to kith are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-25
+
 Everything below is the first release; it becomes `0.1.0` when tagged.
 
 ### Added
@@ -48,4 +50,5 @@ Everything below is the first release; it becomes `0.1.0` when tagged.
 * CI runs govulncheck, CodeQL and OpenSSF Scorecard; actions are pinned by
   commit SHA; Dependabot keeps dependencies current.
 
-[Unreleased]: https://github.com/Edu963/kith/commits/main
+[Unreleased]: https://github.com/Edu963/kith/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Edu963/kith/releases/tag/v0.1.0
