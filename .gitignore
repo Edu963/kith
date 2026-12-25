@@ -8,3 +8,6 @@ recovery-key.txt
 .env
 coverage.out
 /kith
+# Compose deployment secrets (keep the README)
+deploy/compose/secrets/*
+!deploy/compose/secrets/README.md

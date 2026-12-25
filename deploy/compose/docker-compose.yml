@@ -1,0 +1,69 @@
+# kith in production with Docker Compose. See README.md in this directory and
+# docs/operations.md.
+#
+#   KITH_VERSION=0.1.0 docker compose up -d                     # SQLite
+#   KITH_VERSION=0.1.0 docker compose --profile postgres up -d  # Postgres
+#
+# Run exactly one kith container per bot account: it is one Matrix device.
+#
+# Secrets are files in ./secrets (see secrets/README.md), mounted read-only
+# at /run/secrets. Compose's own `secrets:` isn't used: it can't relabel files
+# on SELinux hosts (RHEL, Fedora, Rocky), where kith would get "permission
+# denied". The ":z" suffix does that relabelling, and is ignored elsewhere.
+name: kith
+
+services:
+  kith:
+    image: ghcr.io/edu963/kith:${KITH_VERSION:?set KITH_VERSION to a released version, e.g. 0.1.0}
+    restart: unless-stopped
+    # kith drains in-flight work for up to 15s on shutdown; Docker's default
+    # of 10s would kill it mid-drain and lose the last replies and audit rows.
+    stop_grace_period: 30s
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    environment:
+      KITH_CONFIG: /etc/kith/kith.yaml
+      KITH_MATRIX_PASSWORD_FILE: /run/secrets/matrix_password
+      KITH_PICKLE_KEY_FILE: /run/secrets/pickle_key
+      ANTHROPIC_API_KEY_FILE: /run/secrets/anthropic_api_key
+      # After the first start (docs/operations.md), create
+      # secrets/recovery_key and uncomment:
+      # KITH_RECOVERY_KEY_FILE: /run/secrets/recovery_key
+      # With the postgres profile, set storage.driver: postgres in kith.yaml,
+      # create secrets/postgres_dsn and uncomment:
+      # KITH_POSTGRES_DSN_FILE: /run/secrets/postgres_dsn
+    volumes:
+      - kith-data:/data
+      - ./kith.yaml:/etc/kith/kith.yaml:ro,z
+      - ./secrets:/run/secrets:ro,z
+    ports:
+      - "127.0.0.1:9090:9090"   # health and metrics; keep it off the public internet
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false          # only when the postgres profile is enabled
+
+  postgres:
+    profiles: [postgres]
+    image: postgres:17-alpine
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      POSTGRES_USER: kith
+      POSTGRES_DB: kith
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    volumes:
+      - kith-postgres:/var/lib/postgresql/data
+      # Only this one file; read as root by the entrypoint before it drops
+      # privileges.
+      - ./secrets/postgres_password:/run/secrets/postgres_password:ro,z
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kith -d kith"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  kith-data:
+  kith-postgres:

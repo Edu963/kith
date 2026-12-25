@@ -1,0 +1,44 @@
+# kith production configuration (used by docker-compose.yml and, as a copy,
+# by deploy/kubernetes). Only the settings worth reviewing for production are
+# listed; everything else keeps its default. The fully annotated reference is
+# examples/kith.yaml, and `kith config env` lists the environment overrides.
+#
+# Secrets are never read from this file: they come from the files in
+# ./secrets (see secrets/README.md), mounted as *_FILE variables.
+
+log:
+  level: info
+  format: json
+
+data_dir: /data
+
+# Global admins: change me. Keep this list short.
+admins:
+  - "@admin:example.org"
+
+http:
+  listen: ":9090"              # /healthz, /readyz, /metrics
+
+matrix:
+  homeserver: https://matrix.example.org   # change me
+  user_id: "@kith:example.org"             # change me: the bot account
+  device_name: kith
+  display_name: kith
+  invite_policy: same_server   # only users on your homeserver can invite kith
+  e2ee:
+    enabled: true
+    bootstrap_cross_signing: true
+    # After the first start, move /data/recovery-key.txt into
+    # secrets/recovery_key and delete the file (docs/operations.md).
+
+storage:
+  driver: sqlite               # postgres: also start the "postgres" profile
+
+provider: anthropic
+
+budget:
+  global:       {daily_usd: 20, daily_tokens: 0}
+  room_default: {daily_usd: 5,  daily_tokens: 0}
+
+audit:
+  log_content: false
