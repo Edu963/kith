@@ -7,6 +7,12 @@ All notable changes to kith are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+* A clean shutdown no longer logs a spurious `Request canceled` warning from
+  the Matrix library when the open `/sync` request is aborted. The same
+  message is still a warning while kith is running. (#4)
+
 ## [0.1.0] - 2026-12-25
 
 The first public release.
