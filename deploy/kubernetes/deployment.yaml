@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kith
+spec:
+  # Exactly one: kith is a single Matrix device. Recreate stops the old pod
+  # before starting the new one, so two never run at once.
+  replicas: 1
+  strategy:
+    type: Recreate
+  template:
+    spec:
+      # kith drains in-flight work for up to 15s on SIGTERM.
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kith
+          image: ghcr.io/edu963/kith
+          args: ["run"]
+          env:
+            - name: KITH_CONFIG
+              value: /etc/kith/kith.yaml
+            - name: KITH_MATRIX_PASSWORD_FILE
+              value: /run/secrets/kith/matrix_password
+            - name: KITH_PICKLE_KEY_FILE
+              value: /run/secrets/kith/pickle_key
+            - name: ANTHROPIC_API_KEY_FILE
+              value: /run/secrets/kith/anthropic_api_key
+            # After the first start, add recovery_key to the Secret and set:
+            # - name: KITH_RECOVERY_KEY_FILE
+            #   value: /run/secrets/kith/recovery_key
+            # With storage.driver: postgres, add postgres_dsn and set:
+            # - name: KITH_POSTGRES_DSN_FILE
+            #   value: /run/secrets/kith/postgres_dsn
+          ports:
+            - name: http
+              containerPort: 9090
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 15
+            failureThreshold: 4
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: config
+              mountPath: /etc/kith
+              readOnly: true
+            - name: secrets
+              mountPath: /run/secrets/kith
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: kith-data
+        - name: config
+          configMap:
+            name: kith-config
+        - name: secrets
+          secret:
+            secretName: kith-secrets
+            defaultMode: 0400

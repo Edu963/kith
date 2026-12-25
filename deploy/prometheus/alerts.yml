@@ -1,0 +1,50 @@
+# Prometheus alert rules for kith. Assumes the scrape job is named "kith";
+# adjust the job label if yours differs. Load with `rule_files:`.
+groups:
+  - name: kith
+    rules:
+      - alert: KithDown
+        expr: up{job="kith"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: kith is not being scraped
+          description: Prometheus hasn't reached kith's /metrics for 5 minutes. The process may be down or crash-looping.
+
+      - alert: KithSyncFailing
+        expr: increase(kith_sync_failures_total[15m]) > 3
+        labels: {severity: warning}
+        annotations:
+          summary: kith keeps losing its Matrix sync
+          description: More than 3 sync failures in 15 minutes. kith isn't receiving messages reliably; check the homeserver and kith's logs.
+
+      - alert: KithDecryptFailures
+        expr: increase(kith_decrypt_failures_total[30m]) > 10
+        labels: {severity: warning}
+        annotations:
+          summary: kith can't decrypt messages
+          description: More than 10 decryption failures in 30 minutes. Usually missing room keys or a lost device identity; see docs/operations.md (troubleshooting).
+
+      - alert: KithPIIFilterErrors
+        expr: increase(kith_pii_filter_errors_total[10m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: kith's privacy filter is failing
+          description: The PII filter failed, so kith refused requests (it fails closed). Check the PII sidecar.
+
+      - alert: KithTasksFailing
+        expr: |
+          sum(increase(kith_tasks_total{outcome="error"}[30m]))
+            / clamp_min(sum(increase(kith_tasks_total[30m])), 1) > 0.5
+          and sum(increase(kith_tasks_total[30m])) >= 4
+        labels: {severity: warning}
+        annotations:
+          summary: Most kith tasks are failing
+          description: Over half of kith's tasks ended in an error in the last 30 minutes. Common causes are a rejected API key, model outages or tool servers being down.
+
+      - alert: KithBudgetRefusals
+        expr: increase(kith_budget_refusals_total[1h]) > 0
+        labels: {severity: info}
+        annotations:
+          summary: kith refused requests because of a budget cap
+          description: A room or the global daily budget was reached. Raise it with `!agent budget` or in kith.yaml if that's intended.

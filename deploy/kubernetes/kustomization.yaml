@@ -1,0 +1,22 @@
+# kith on Kubernetes: one instance, kustomize base.
+#   kubectl create namespace kith
+#   kubectl -n kith create secret generic kith-secrets --from-file=...   (see README.md)
+#   kubectl apply -n kith -k deploy/kubernetes
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/name: kith
+    includeSelectors: true
+resources:
+  - deployment.yaml
+  - pvc.yaml
+  - service.yaml
+configMapGenerator:
+  - name: kith-config
+    files:
+      # Kept identical to deploy/compose/kith.yaml (`make check-deploy` checks).
+      - kith.yaml
+images:
+  - name: ghcr.io/edu963/kith
+    newTag: 0.1.0-rc.1   # pin the release you deploy

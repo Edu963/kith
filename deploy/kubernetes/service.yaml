@@ -1,0 +1,11 @@
+# Health and metrics only; kith has no other inbound traffic.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kith
+spec:
+  selector: {}
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: http

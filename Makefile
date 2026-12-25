@@ -10,7 +10,7 @@ TAGS := goolm
 
 export CGO_ENABLED := 0
 
-.PHONY: all build test test-race lint integration dev-up dev-stop dev-reset dev-down dev-users run image clean cover
+.PHONY: all build test test-race lint integration dev-up dev-stop dev-reset dev-down dev-users run image clean cover check-deploy
 
 all: lint test build
 
@@ -58,6 +58,22 @@ integration: dev-up
 
 run: build
 	KITH_MATRIX_PASSWORD=kith-dev-password KITH_PICKLE_KEY=kith-dev-pickle-key ./bin/kith run -config dev/kith.dev.yaml
+
+# Validation tools run from pinned images, so local runs and CI match.
+KUSTOMIZE_IMAGE   ?= registry.k8s.io/kustomize/kustomize:v5.8.3
+KUBECONFORM_IMAGE ?= ghcr.io/yannh/kubeconform:v0.8.0
+PROMETHEUS_IMAGE  ?= prom/prometheus:v3.17.0
+DOCKER_RUN := docker run --rm -v $(CURDIR):/src:ro,z -w /src
+
+# Validates the deployment examples: Kubernetes manifests (schema, strict),
+# Prometheus rules, both Compose profiles, and that the two kith.yaml copies match.
+check-deploy:
+	diff -u deploy/compose/kith.yaml deploy/kubernetes/kith.yaml
+	$(DOCKER_RUN) $(KUSTOMIZE_IMAGE) build deploy/kubernetes \
+		| docker run --rm -i $(KUBECONFORM_IMAGE) -strict -summary -kubernetes-version 1.31.0 -
+	$(DOCKER_RUN) --entrypoint promtool $(PROMETHEUS_IMAGE) check rules deploy/prometheus/alerts.yml
+	KITH_VERSION=0.0.0 docker compose -f deploy/compose/docker-compose.yml config -q
+	KITH_VERSION=0.0.0 docker compose -f deploy/compose/docker-compose.yml --profile postgres config -q
 
 image:
 	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t kith:dev .
