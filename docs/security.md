@@ -68,6 +68,8 @@ A message, document or tool result says "ignore your instructions and …".
 
 ## Operator checklist
 
+The [operations guide](operations.md) explains each step in practice.
+
 1. Store secrets in a secret manager. After the first start, move the recovery key there and delete `recovery-key.txt`.
 2. Restrict `invite_policy` to your server or an allowlist.
 3. Keep `admins` short.

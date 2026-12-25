@@ -88,19 +88,18 @@ To run kith in a container too: `ANTHROPIC_API_KEY=... docker compose -f dev/doc
    | `KITH_POSTGRES_DSN` | when `storage.driver: postgres` |
    | `KITH_PII_TOKEN` | optional bearer token for the PII sidecar |
 
-4. Run it:
+4. Run it with one of the hardened examples, pinned to a release version:
 
-   ```sh
-   docker run -d --name kith \
-     -v $PWD/kith.yaml:/etc/kith/kith.yaml:ro -v kith-data:/data \
-     -e KITH_DATA_DIR=/data -e ANTHROPIC_API_KEY -e KITH_MATRIX_PASSWORD -e KITH_PICKLE_KEY \
-     -p 9090:9090 ghcr.io/edu963/kith:<version>
-   ```
+   * **Docker Compose:** [`deploy/compose`](deploy/compose/README.md)
+   * **Kubernetes:** [`deploy/kubernetes`](deploy/kubernetes/README.md)
 
-   Container images are published to GHCR when a version is released. Until then, build one with `make image` (tag `kith:dev`),
-   or build the binary with `make build` and run `./bin/kith run -config kith.yaml`. `kith config check` validates a config without starting.
+   Images are published to `ghcr.io/edu963/kith` for each release, with binaries for Linux and macOS on the releases page.
+   `kith config check` validates a config without starting.
 
-5. Invite the bot to a room. Room admins enable tools with `!agent tools enable <server>`.
+5. Follow the first-start steps in the [operations guide](docs/operations.md): save the recovery key, verify the bot's device.
+6. Invite the bot to a room. Room admins enable tools with `!agent tools enable <server>`.
+
+Run **one** kith instance per bot account. The [operations guide](docs/operations.md) covers backups, upgrades, monitoring and troubleshooting.
 
 The secrets are never read from the config file (a secret placed there is a validation error) and never logged. Every config key can also be set as `KITH_<PATH>`; `kith config env` lists them. See [docs/configuration.md](docs/configuration.md).
 
@@ -126,6 +125,7 @@ The secrets are never read from the config file (a secret placed there is a vali
 * [Architecture](docs/architecture.md): components, request lifecycle, data model.
 * [Configuration](docs/configuration.md): every setting, the PII sidecar protocol and MCP setup.
 * [Bring your own model](docs/self-hosted-models.md): Ollama, vLLM, LM Studio, llama.cpp and gateways.
+* [Operations](docs/operations.md): deploying, backups, upgrades, monitoring, troubleshooting.
 * [Security](docs/security.md): threat model (prompt injection, tool misuse, keys, E2EE verification).
 * [Decision records](docs/decisions/): why things are the way they are.
 * [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md).
