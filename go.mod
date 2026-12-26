@@ -5,7 +5,7 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/anthropics/anthropic-sdk-go/v2 v2.26.0
+	github.com/anthropics/anthropic-sdk-go/v2 v2.27.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/prometheus/client_golang v1.25.0
