@@ -222,7 +222,7 @@ func TestNewZerologKeepsRequestCanceledWarningUntilContextEnds(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx, cancel := context.WithCancel(context.Background())
-	zl := newZerolog(log, ctx)
+	zl := newZerolog(ctx, log)
 
 	zl.Warn().Str("method", "GET").Msg("Request canceled")
 	if !strings.Contains(buf.String(), "level=WARN") {

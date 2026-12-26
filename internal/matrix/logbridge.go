@@ -52,14 +52,18 @@ func (b zerologBridge) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// requestCanceledMsg is the message mautrix logs when a request's context is canceled.
+// requestCanceledMsg is the message mautrix logs at warn level when a
+// request's context is canceled: see (*Client).LogRequestDone in mautrix's
+// client.go (v0.34.0). If a mautrix upgrade rewords it, the downgrade above
+// stops matching and the shutdown warning comes back.
 const requestCanceledMsg = "Request canceled"
 
 // newZerolog returns a zerolog logger that writes through slog. mautrix is
 // chatty at debug level, so its minimum level is info unless slog is at debug.
-// runCtx should be the context that is canceled when kith shuts down;
-// pass nil to keep every warning.
-func newZerolog(log *slog.Logger, runCtx context.Context) zerolog.Logger {
+// runCtx should be the context that is canceled when kith shuts down; with
+// one that is never canceled, such as context.Background(), every warning is
+// kept.
+func newZerolog(runCtx context.Context, log *slog.Logger) zerolog.Logger {
 	lvl := zerolog.InfoLevel
 	if log.Enabled(context.Background(), slog.LevelDebug) {
 		lvl = zerolog.DebugLevel
