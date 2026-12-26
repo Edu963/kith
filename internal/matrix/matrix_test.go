@@ -1,7 +1,9 @@
 package matrix
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -179,5 +181,57 @@ func TestEventSetIsBounded(t *testing.T) {
 	var nilSet *eventSet
 	if nilSet.has("$1") {
 		t.Fatal("nil set must be empty")
+	}
+}
+
+func TestZerologBridgeDowngradesRequestCanceledOnlyAfterShutdown(t *testing.T) {
+	canceled := []byte(`{"level":"warn","method":"GET","url":"http://synapse:8008/_matrix/client/v3/sync?timeout=30000","message":"Request canceled"}`)
+	failed := []byte(`{"level":"warn","method":"GET","message":"Request parsing failed"}`)
+
+	logAt := func(ctx context.Context, line []byte, level slog.Level) string {
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: level}))
+		if _, err := (zerologBridge{log: log.With("component", "mautrix"), runCtx: ctx}).Write(line); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		return buf.String()
+	}
+
+	running := context.Background()
+	if out := logAt(running, canceled, slog.LevelDebug); !strings.Contains(out, "level=WARN") || !strings.Contains(out, "Request canceled") {
+		t.Errorf("while running, Request canceled should stay a warning, got %q", out)
+	}
+
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	if out := logAt(stopped, canceled, slog.LevelDebug); !strings.Contains(out, "level=DEBUG") || strings.Contains(out, "level=WARN") {
+		t.Errorf("after shutdown, Request canceled should be debug, got %q", out)
+	}
+	if out := logAt(stopped, canceled, slog.LevelInfo); out != "" {
+		t.Errorf("after shutdown at info level, Request canceled should not be logged, got %q", out)
+	}
+	if out := logAt(stopped, failed, slog.LevelDebug); !strings.Contains(out, "level=WARN") {
+		t.Errorf("after shutdown, other warnings should stay warnings, got %q", out)
+	}
+	if out := logAt(nil, canceled, slog.LevelDebug); !strings.Contains(out, "level=WARN") {
+		t.Errorf("without a run context, Request canceled should stay a warning, got %q", out)
+	}
+}
+
+func TestNewZerologKeepsRequestCanceledWarningUntilContextEnds(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ctx, cancel := context.WithCancel(context.Background())
+	zl := newZerolog(log, ctx)
+
+	zl.Warn().Str("method", "GET").Msg("Request canceled")
+	if !strings.Contains(buf.String(), "level=WARN") {
+		t.Fatalf("before shutdown: got %q", buf.String())
+	}
+	buf.Reset()
+	cancel()
+	zl.Warn().Str("method", "GET").Msg("Request canceled")
+	if buf.Len() != 0 {
+		t.Fatalf("after shutdown at info level: got %q", buf.String())
 	}
 }

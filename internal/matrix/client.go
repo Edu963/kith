@@ -101,7 +101,7 @@ func New(ctx context.Context, opts Options) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create matrix client: %w", err)
 	}
-	cli.Log = newZerolog(log)
+	cli.Log = newZerolog(log, ctx)
 	cli.DefaultHTTPRetries = 4 // also honours 429 Retry-After
 	cli.MaxHTTPBackoff = time.Minute
 
